@@ -1,0 +1,516 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	web "rex-plugins/web"
+	"rex-plugins/web/internal/config"
+	"rex-plugins/web/internal/engine"
+	"rex-plugins/web/internal/rex"
+	"rex-plugins/web/internal/scale"
+)
+
+const (
+	includeBegin = "-- rex-web: begin (added by `rex-web setup`)"
+	includeEnd   = "-- rex-web: end"
+	rcBegin      = "# rex-web: begin (added by `rex-web setup --browser`)"
+	rcEnd        = "# rex-web: end"
+)
+
+func rexConfigDir() string {
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+		return filepath.Join(x, "rex")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "rex")
+}
+
+func initLua() string {
+	if p := os.Getenv("REX_CONFIG"); p != "" {
+		return p
+	}
+	return filepath.Join(rexConfigDir(), "init.lua")
+}
+
+func luaPath() string { return filepath.Join(filepath.Dir(initLua()), "rex-web.lua") }
+
+// includeBlock loads rex-web.lua from beside init.lua, and does nothing once
+// it has been removed.
+func includeBlock() string {
+	return includeBegin + `
+do
+  local dir = debug.getinfo(1, "S").source:gsub("^@", ""):match("^(.*)[/\\]") or "."
+  local path = dir .. "/rex-web.lua"
+  local file = io.open(path, "r")
+  if file ~= nil then file:close(); dofile(path) end
+end
+` + includeEnd + "\n"
+}
+
+func skillDirs() []string {
+	home, _ := os.UserHomeDir()
+	dirs := []string{filepath.Join(home, ".claude", "skills", "rex-web")}
+	if st, err := os.Stat(filepath.Join(home, ".codex")); err == nil && st.IsDir() {
+		dirs = append(dirs, filepath.Join(home, ".codex", "skills", "rex-web"))
+	}
+	return dirs
+}
+
+func runSetup(args []string) int {
+	browser, printLua, noSkill, noLua := false, false, false, false
+	for _, a := range args {
+		switch a {
+		case "--browser":
+			browser = true
+		case "--print-lua":
+			printLua = true
+		case "--no-skill":
+			noSkill = true
+		case "--no-lua":
+			noLua = true
+		default:
+			return fail("usage: rex-web setup [--browser] [--no-skill] [--no-lua] [--print-lua]")
+		}
+	}
+	if printLua {
+		fmt.Print(web.Lua)
+		return 0
+	}
+	if !noLua {
+		if err := installLua(); err != nil {
+			return fail("%v", err)
+		}
+	}
+	if !noSkill {
+		for _, dir := range skillDirs() {
+			if err := writeFile(filepath.Join(dir, "SKILL.md"), web.Skill, 0o644); err != nil {
+				return fail("%v", err)
+			}
+			fmt.Printf("ok    agent skill: %s\n", filepath.Join(dir, "SKILL.md"))
+		}
+	}
+	if browser {
+		if err := installBrowser(); err != nil {
+			return fail("%v", err)
+		}
+	}
+	return 0
+}
+
+func installLua() error {
+	if err := addInclude(initLua(), ""); err != nil {
+		return err
+	}
+	// The Windows app runs actions from its own configuration, so a Rex
+	// in WSL needs them there too for the key and the palette to have them.
+	if isWSL() {
+		if dir, err := windowsRexDir(); err != nil {
+			fmt.Printf("note  couldn't find the Windows Rex configuration (%v); copy the actions with rex-web setup --print-lua\n", err)
+		} else if err := addInclude(filepath.Join(dir, "init.lua"), "windows-"); err != nil {
+			fmt.Printf("note  Windows Rex configuration: %v\n", err)
+		} else {
+			fmt.Println("note  the Windows Rex app loads them when it next reads its configuration: restart it")
+		}
+	}
+	if !rex.Available() {
+		fmt.Println("note  run `rex config reload` on this machine to load the actions")
+		return nil
+	}
+	if out, err := rex.Run("config", "check"); err != nil {
+		return fmt.Errorf("rex config check reports a problem; to undo rex-web's part, delete %s and the lines between the rex-web markers in %s:\n%s%v", luaPath(), initLua(), out, err)
+	}
+	if _, err := rex.Run("config", "reload"); err != nil {
+		fmt.Printf("note  rex config reload: %v (run it on this machine)\n", err)
+		return nil
+	}
+	fmt.Println("ok    reloaded: Web: Open… is in the command palette, on Shift+Cmd+O (Ctrl+Shift+O on Windows)")
+	return nil
+}
+
+// addInclude writes rex-web.lua beside init and makes init load it, keeping
+// a copy of init as it was.
+func addInclude(init, tag string) error {
+	lua := filepath.Join(filepath.Dir(init), "rex-web.lua")
+	if err := writeFile(lua, web.Lua, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("ok    Rex actions: %s\n", lua)
+	old, err := os.ReadFile(init)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	text := string(old)
+	if strings.Contains(text, includeBegin) {
+		fmt.Printf("ok    %s already loads it\n", init)
+		return nil
+	}
+	if len(old) > 0 {
+		// The backup goes in rex-web's state, not beside init.lua, which
+		// may be in a dotfiles repository.
+		backup := filepath.Join(config.StateDir(), tag+"init.lua.before-rex-web-"+time.Now().Format("20060102-150405"))
+		if err := writeFile(backup, text, 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("ok    saved a copy of init.lua as %s\n", backup)
+		if !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		text += "\n"
+	}
+	if err := writeFile(init, text+includeBlock(), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("ok    %s loads it\n", init)
+	return nil
+}
+
+// windowsRexDir finds the Windows Rex app's configuration directory,
+// %AppData%\rex, from WSL.
+func windowsRexDir() (string, error) {
+	cmd := exec.Command("cmd.exe", "/c", "echo %APPDATA%")
+	if st, err := os.Stat("/mnt/c"); err == nil && st.IsDir() {
+		cmd.Dir = "/mnt/c" // cmd.exe can't start in a WSL directory
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("cmd.exe: %v", err)
+	}
+	win := strings.TrimSpace(string(out))
+	if win == "" || strings.Contains(win, "%") {
+		return "", errors.New("APPDATA isn't set")
+	}
+	out, err = exec.Command("wslpath", "-u", win).Output()
+	if err != nil {
+		return "", fmt.Errorf("wslpath: %v", err)
+	}
+	return filepath.Join(strings.TrimSpace(string(out)), "rex"), nil
+}
+
+func installBrowser() error {
+	self := selfPath()
+	link := filepath.Join(filepath.Dir(self), "rex-web-browser")
+	_ = os.Remove(link)
+	if err := os.Symlink(self, link); err != nil {
+		return err
+	}
+	fmt.Printf("ok    %s\n", link)
+	home, _ := os.UserHomeDir()
+	block := rcBegin + `
+# In Rex terminals, programs that open a browser open the page in a Rex pane.
+if [ -n "$REX_BLOCK" ] && command -v rex-web-browser >/dev/null 2>&1; then
+  export BROWSER=rex-web-browser
+fi
+` + rcEnd + "\n"
+	manual := false
+	for _, rc := range []string{".zshrc", ".bashrc"} {
+		p := filepath.Join(home, rc)
+		old, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if strings.Contains(string(old), rcBegin) {
+			fmt.Printf("ok    ~/%s already sets BROWSER\n", rc)
+			continue
+		}
+		text := string(old)
+		if !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		// Files generated by Home Manager and the like are read-only links
+		// into /nix/store; their source must be changed instead.
+		real, _ := filepath.EvalSymlinks(p)
+		if strings.HasPrefix(real, "/nix/store/") {
+			fmt.Printf("note  ~/%s is generated (it links into /nix/store); add the lines below to its source\n", rc)
+			manual = true
+			continue
+		}
+		if err := writeFile(p, text+"\n"+block, 0o644); err != nil {
+			fmt.Printf("note  ~/%s: %v; add the lines below to it yourself\n", rc, err)
+			manual = true
+			continue
+		}
+		fmt.Printf("ok    ~/%s sets BROWSER=rex-web-browser in Rex terminals (new shells)\n", rc)
+	}
+	if manual {
+		fmt.Print("\n" + block)
+	}
+	return nil
+}
+
+// writeFile replaces a file's content atomically. A symlink is followed, so
+// a configuration file kept in a dotfiles repository stays linked.
+func writeFile(path, content string, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func runDoctor(args []string) int {
+	cfg, err := config.Load()
+	if err != nil {
+		return fail("%v", err)
+	}
+	problems := 0
+	ok := func(what, detail string) { fmt.Printf("ok    %-10s %s\n", what, detail) }
+	bad := func(what, detail string) { problems++; fmt.Printf("fix   %-10s %s\n", what, detail) }
+	note := func(what, detail string) { fmt.Printf("note  %-10s %s\n", what, detail) }
+
+	fmt.Printf("rex-web %s on %s/%s\n\n", version, runtime.GOOS, runtime.GOARCH)
+	if rex.Available() {
+		var who struct {
+			RexVersion  string `json:"rex_version"`
+			APIRevision int    `json:"api_revision"`
+		}
+		if err := rex.JSON(&who, "whoami", "--json"); err != nil {
+			bad("rex", err.Error())
+		} else {
+			ok("rex", fmt.Sprintf("server %s (API %d), pane %s", who.RexVersion, who.APIRevision, os.Getenv("REX_BLOCK")))
+		}
+	} else if _, err := exec.LookPath("rex"); err != nil {
+		bad("rex", "the rex command isn't on PATH")
+	} else {
+		note("rex", "not in a Rex terminal: rex-web shows pages in the terminal it runs in")
+	}
+
+	for _, e := range engine.All(cfg) {
+		p, err := e.Find()
+		mark := ""
+		if e.Name() == cfg.Engine {
+			mark = " (the engine in use)"
+		}
+		if err != nil {
+			if e.Name() == cfg.Engine {
+				bad(e.Name(), err.Error())
+			} else {
+				note(e.Name(), err.Error())
+			}
+			continue
+		}
+		ok(e.Name(), p+mark)
+		if e.Name() == "kb" {
+			out, _ := exec.Command(p, "doctor").CombinedOutput()
+			for _, line := range strings.Split(string(out), "\n") {
+				line = strings.TrimSpace(line)
+				for _, key := range []string{"graphics:", "browser:"} {
+					if i := strings.Index(line, key); i >= 0 {
+						detail := strings.TrimSpace(line[i+len(key):])
+						if strings.HasPrefix(line, "ok") {
+							ok("  "+strings.TrimSuffix(key, ":"), detail)
+						} else if strings.Contains(detail, "not asked") {
+							note("  "+strings.TrimSuffix(key, ":"), "kb asks the terminal itself when it starts (kb doctor in a pane checks it)")
+						} else {
+							bad("  "+strings.TrimSuffix(key, ":"), detail+chromeHint(key))
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if block := os.Getenv("REX_BLOCK"); block != "" && rex.Available() {
+		v := scale.Find(block, 300*time.Millisecond)
+		s, why := scale.Choose(cfg.Scale, v)
+		who := v.Platform
+		if v.Label != "" {
+			who = v.Label + " (" + v.Platform + ")"
+		}
+		if who == "" {
+			who = "no client yet"
+		}
+		ok("scale", fmt.Sprintf("%g for %s: %s", s, who, why))
+	}
+
+	if b, err := os.ReadFile(initLua()); err == nil && strings.Contains(string(b), includeBegin) {
+		ok("actions", "init.lua loads "+luaPath())
+	} else {
+		note("actions", "not set up: rex-web setup adds Web: Open… and Shift+Cmd+O")
+	}
+	for _, dir := range skillDirs() {
+		if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err == nil {
+			ok("skill", filepath.Join(dir, "SKILL.md"))
+		} else {
+			note("skill", "not installed in "+dir+": rex-web setup installs it")
+		}
+	}
+	if b := os.Getenv("BROWSER"); strings.Contains(b, "rex-web") {
+		ok("browser", "BROWSER="+b)
+	} else {
+		note("browser", "BROWSER="+b+": rex-web setup --browser opens other programs' links in Rex too")
+	}
+	ok("config", config.Path())
+	fmt.Println()
+	if problems > 0 {
+		fmt.Printf("%d thing(s) to fix.\n", problems)
+		return 1
+	}
+	fmt.Println("Everything rex-web needs is here. Try: rex-web example.com")
+	return 0
+}
+
+func chromeHint(key string) string {
+	if key != "browser:" {
+		return ""
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return " (brew install --cask google-chrome)"
+	case "linux":
+		if isWSL() {
+			return " (in WSL: download google-chrome-stable_current_amd64.deb from google.com/chrome and sudo apt install ./it)"
+		}
+		if _, err := os.Stat("/etc/NIXOS"); err == nil {
+			return " (NixOS: add chromium to environment.systemPackages or home.packages)"
+		}
+		return " (install google-chrome-stable or chromium from your distribution)"
+	}
+	return ""
+}
+
+func isWSL() bool {
+	b, _ := os.ReadFile("/proc/version")
+	return strings.Contains(strings.ToLower(string(b)), "microsoft")
+}
+
+// runInstall installs kb on this machine: with Homebrew on a Mac that has
+// it, otherwise from kb's GitHub release, checked against its SHA-256.
+func runInstall(args []string) int {
+	kb := &engine.KB{}
+	if p, err := kb.Find(); err == nil {
+		fmt.Printf("ok    kb is installed: %s\n", p)
+		return runDoctor(nil)
+	}
+	if runtime.GOOS == "darwin" {
+		if brew, err := exec.LookPath("brew"); err == nil {
+			fmt.Println("Installing kb with Homebrew (graiz/tap/kittybrowser)…")
+			cmd := exec.Command(brew, "install", "graiz/tap/kittybrowser")
+			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			if err := cmd.Run(); err == nil {
+				return runDoctor(nil)
+			}
+			fmt.Println("Homebrew failed; trying the GitHub release instead.")
+		}
+	}
+	triple, err := kbTriple()
+	if err != nil {
+		return fail("%v", err)
+	}
+	home, _ := os.UserHomeDir()
+	dest := filepath.Join(home, ".local", "bin", "kb")
+	fmt.Printf("Downloading kb for %s from github.com/graiz/KittyBrowser…\n", triple)
+	if err := downloadKB(triple, dest); err != nil {
+		return fail("%v", err)
+	}
+	if out, err := exec.Command(dest, "--help").CombinedOutput(); err != nil {
+		os.Remove(dest)
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fail("the released kb doesn't run here (%s).\n"+
+			"This machine probably lacks a standard glibc loader (NixOS, Alpine). A static kb runs anywhere:\n"+
+			"from a machine with the rex-plugins repository, Go and Rust, run web/scripts/install-host.sh HOST,\n"+
+			"which builds one and copies it here", msg)
+	}
+	fmt.Printf("ok    installed %s\n", dest)
+	if !strings.Contains(":"+os.Getenv("PATH")+":", ":"+filepath.Dir(dest)+":") {
+		fmt.Printf("note  %s isn't on PATH; rex-web finds kb there anyway\n", filepath.Dir(dest))
+	}
+	return runDoctor(nil)
+}
+
+func kbTriple() (string, error) {
+	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
+	if arch == "" {
+		return "", fmt.Errorf("kb has no release for %s", runtime.GOARCH)
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return arch + "-apple-darwin", nil
+	case "linux":
+		return arch + "-unknown-linux-gnu", nil
+	}
+	return "", fmt.Errorf("kb doesn't run on %s; on Windows, run Rex's server in WSL", runtime.GOOS)
+}
+
+func fetch(url string) ([]byte, error) {
+	client := &http.Client{Timeout: 2 * time.Minute}
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("%s: %s", url, resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+}
+
+func downloadKB(triple, dest string) error {
+	base := "https://github.com/graiz/KittyBrowser/releases/latest/download/kb-" + triple + ".tar.gz"
+	archive, err := fetch(base)
+	if err != nil {
+		return err
+	}
+	sumFile, err := fetch(base + ".sha256")
+	if err != nil {
+		return err
+	}
+	want := strings.Fields(string(sumFile))
+	got := sha256.Sum256(archive)
+	if len(want) == 0 || !strings.EqualFold(want[0], hex.EncodeToString(got[:])) {
+		return errors.New("the download doesn't match its published SHA-256; not installing it")
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		return err
+	}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return errors.New("the release archive has no kb in it")
+		}
+		if err != nil {
+			return err
+		}
+		if filepath.Base(h.Name) != "kb" || h.Typeflag != tar.TypeReg {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return err
+		}
+		tmp := dest + ".download"
+		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(f, io.LimitReader(tr, 64<<20)); err != nil {
+			f.Close()
+			return err
+		}
+		f.Close()
+		return os.Rename(tmp, dest)
+	}
+}
