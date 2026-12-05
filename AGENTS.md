@@ -6,3 +6,5 @@ This is a repository for `Rex` plugins.
 
 - Superlogical Rex (official docs - Agent Ready) - https://www.superlogical.com/rex/docs.md
 - Ghostty (potentially relevant as libghostty powers Rex VT) - https://github.com/ghostty-org/ghostty
+
+Consult (and keep updated) './references/' for other sources of information that are not directly related to Rex but hold relevance for the plugins built.
