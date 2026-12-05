@@ -22,6 +22,21 @@ Rex. rex-web supports it as an engine (`--engine ladybird`).
   `terminal` when it has it. Ladybird has no numbered releases: builds are
   per commit (the Mac here uses a mise `http` install of one).
 
+## Sign-ins, passwords and extensions
+
+From Ladybird's source and issue tracker, December 2026 (not run here):
+
+- It keeps cookies, localStorage and more in `Ladybird.db` (SQLite) in its
+  profile (`~/.local/share/Ladybird/Profiles/default` on Linux,
+  `~/Library/Application Support/Ladybird/Profiles/default` on macOS;
+  `--profile`, `--profile-path`, `--temporary-profile`), in terminal mode too.
+  It writes cookies every 30 s and on exit, session cookies included, and
+  terminal mode exits cleanly on SIGHUP and SIGTERM, so closing a pane should
+  keep sign-ins.
+- No extensions (WebExtensions tracking issue #16223 is open) and no password
+  manager or autofill (#15541). rex-web's cookie sharing and extensions are
+  kb's only.
+
 ## Why it isn't rex-web's default
 
 It needs no Chrome, but the engine is still in development: many sites don't
@@ -32,4 +47,8 @@ kb (headless Chrome) is the default; see [kittybrowser.md](kittybrowser.md).
 ## Sources
 
 - LadybirdBrowser/ladybird - https://github.com/ladybirdbrowser/ladybird
+- Extensions: https://github.com/LadybirdBrowser/ladybird/issues/16223;
+  password manager: https://github.com/LadybirdBrowser/ladybird/issues/15541
+- Storage: `Libraries/LibWebView/CookieJar.cpp`, `Profile.cpp`,
+  `TerminalWebView.cpp` in the repository
 - https://ladybird.org

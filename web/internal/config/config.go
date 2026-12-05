@@ -28,7 +28,27 @@ type Config struct {
 
 	KB       EngineConfig `json:"kb,omitempty"`
 	Ladybird EngineConfig `json:"ladybird,omitempty"`
+	// Chrome is the browser kb runs, which rex-web starts for it.
+	Chrome ChromeConfig `json:"chrome,omitempty"`
 }
+
+// ChromeConfig says how kb's browser is run.
+type ChromeConfig struct {
+	// Path is the browser; by default, the one kb would pick.
+	Path string `json:"path,omitempty"`
+	// Relay runs the browser through rex-web, so that closing a web pane
+	// closes it cleanly, keeping recent sign-ins. Default true.
+	Relay *bool `json:"relay,omitempty"`
+	// ShareCookies shares cookies between the web views of this machine,
+	// so a sign-in in one holds in the others. Default true.
+	ShareCookies *bool `json:"share_cookies,omitempty"`
+}
+
+// RelayEnabled reports whether kb's browser runs through rex-web.
+func (c ChromeConfig) RelayEnabled() bool { return c.Relay == nil || *c.Relay }
+
+// ShareEnabled reports whether web views share cookies.
+func (c ChromeConfig) ShareEnabled() bool { return c.ShareCookies == nil || *c.ShareCookies }
 
 // Scale settings, most specific first: by client label (as rex client ls
 // names it, such as "studio"), by client platform (macos, ios, windows,

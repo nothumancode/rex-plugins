@@ -66,6 +66,16 @@ pace, and never on a page that isn't yours to use.
 When the user says "this button" or "that box", run `rex-web ctl pick`: they
 click the element in the pane and you get its selector.
 
+## Sign-ins and password managers
+
+The user's sign-ins last on each host: across closed panes, restarts and web
+views open at once. When a page needs a sign-in, ask the user to sign in in
+the pane; never type their credentials or read them from anywhere. If they
+want a password manager, `rex-web ext add 1password` (or `bitwarden`, an
+extension id or Chrome Web Store address) adds it to the host's web views;
+the next web view shows its sign-in page, and `rex-web ext open 1password`
+opens its toolbar page. The user signs in to it, not you.
+
 ## Leaving it
 
 Leave the pane open when you're done: the user may want to keep looking.

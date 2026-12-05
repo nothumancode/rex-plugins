@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"rex-plugins/web/internal/browser"
 	"rex-plugins/web/internal/config"
 	"rex-plugins/web/internal/engine"
 	"rex-plugins/web/internal/rex"
@@ -33,6 +34,7 @@ usage:
   rex-web ctl [-b PANE] COMMAND...    drive the session's web view (kb ctl for kb; open,
                                       back, forward, reload or quit for Ladybird)
   rex-web browser URL...              open URLs from other programs ($BROWSER=rex-web-browser)
+  rex-web ext [ls|add|update|rm|open] browser extensions, such as 1password (rex-web ext help)
   rex-web doctor                      check this machine and terminal, and say what to fix
   rex-web setup [--browser]           add the Rex actions and keys, and the agent skill
   rex-web install                     install the kb engine on this machine
@@ -63,12 +65,15 @@ REX_WEB_SCALE override the engine and scale.
 func route(argv0 string, args []string) (string, []string) {
 	if len(args) > 0 {
 		switch args[0] {
-		case "open", "view", "ls", "list", "ctl", "browser", "doctor", "setup", "install", "watch", "version", "help", "-h", "--help":
+		case "open", "view", "ls", "list", "ctl", "browser", "ext", "doctor", "setup", "install", "watch", "version", "help", "-h", "--help":
 			return args[0], args[1:]
 		}
 	}
 	if strings.HasPrefix(filepath.Base(argv0), "rex-web-browser") {
 		return "browser", args
+	}
+	if browser.IsLink(filepath.Base(argv0)) {
+		return "chrome", args // kb starting its browser
 	}
 	return "open", args
 }
@@ -100,6 +105,8 @@ func main() {
 		code = runCtl(args)
 	case "browser":
 		code = runBrowser(args)
+	case "ext":
+		code = runExt(args)
 	case "doctor":
 		code = runDoctor(args)
 	case "setup":
@@ -108,6 +115,8 @@ func main() {
 		code = runInstall(args)
 	case "watch":
 		code = runWatch(args)
+	case "chrome":
+		code = runChrome(args)
 	case "version":
 		fmt.Println("rex-web " + version)
 	default:
@@ -409,6 +418,9 @@ func view(cfg config.Config, args []string, t target.Target) int {
 		}
 	}
 	argv := eng.ViewArgv(program, t.URL, s)
+	if eng.Name() == "kb" && cfg.Chrome.RelayEnabled() {
+		useRelay(cfg)
+	}
 	if t.File == "" || *noWatch || os.Getenv("REX_BLOCK") == "" {
 		return execProgram(argv)
 	}
@@ -574,4 +586,38 @@ func systemOpen(u string) error {
 		}
 	}
 	return errors.New("no way to open " + u + " on this machine")
+}
+
+// useRelay makes kb run its browser through rex-web (see internal/browser),
+// by pointing KB_CHROME at a link to rex-web. Without a browser to run,
+// kb is left to say so itself.
+func useRelay(cfg config.Config) {
+	real := cfg.Chrome.Path
+	if real == "" {
+		var err error
+		if real, err = browser.FindChrome(); err != nil {
+			return
+		}
+	}
+	link, err := browser.Prepare(selfPath(), real, filepath.Join(config.StateDir(), "bin"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "rex-web: %v; kb runs its browser itself\n", err)
+		return
+	}
+	os.Setenv("KB_CHROME", link)
+	os.Setenv("REX_WEB_CHROME", real)
+}
+
+// runChrome is rex-web started by kb as its browser.
+func runChrome(args []string) int {
+	cfg, _ := config.Load()
+	real := os.Getenv("REX_WEB_CHROME")
+	if real == "" {
+		var err error
+		if real, err = browser.FindChrome(); err != nil {
+			return fail("%v", err)
+		}
+	}
+	return browser.Run(browser.Options{Real: real, StateDir: config.StateDir(), Share: cfg.Chrome.ShareEnabled(),
+		Extensions: extDir()}, args)
 }

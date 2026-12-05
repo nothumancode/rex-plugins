@@ -18,6 +18,7 @@ import (
 	"time"
 
 	web "rex-plugins/web"
+	"rex-plugins/web/internal/browser"
 	"rex-plugins/web/internal/config"
 	"rex-plugins/web/internal/engine"
 	"rex-plugins/web/internal/rex"
@@ -326,6 +327,7 @@ func runDoctor(args []string) int {
 					}
 				}
 			}
+			doctorRelay(cfg, ok, note)
 		}
 	}
 
@@ -513,4 +515,35 @@ func downloadKB(triple, dest string) error {
 		f.Close()
 		return os.Rename(tmp, dest)
 	}
+}
+
+// doctorRelay reports how kb's browser runs: through rex-web or not, and
+// with which extensions.
+func doctorRelay(cfg config.Config, ok, note func(what, detail string)) {
+	if !cfg.Chrome.RelayEnabled() {
+		note("  relay", "off (chrome.relay is false): closing a web pane can lose sign-ins of its last 30 seconds")
+		return
+	}
+	real := cfg.Chrome.Path
+	if real == "" {
+		real, _ = browser.FindChrome()
+	}
+	if real == "" {
+		return
+	}
+	share := "web views open together share cookies"
+	if !cfg.Chrome.ShareEnabled() {
+		share = "cookies not shared (chrome.share_cookies is false)"
+	}
+	ok("  relay", fmt.Sprintf("%s runs through rex-web: closing a pane keeps sign-ins; %s", filepath.Base(real), share))
+	exts := browser.List(extDir())
+	if len(exts) == 0 {
+		note("  extensions", "none (rex-web ext add 1password adds one)")
+		return
+	}
+	var names []string
+	for _, e := range exts {
+		names = append(names, e.Name+" "+e.Version)
+	}
+	ok("  extensions", strings.Join(names, ", "))
 }
