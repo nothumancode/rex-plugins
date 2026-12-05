@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "entire": {
+      "type": "stdio",
+      "command": "entire",
+      "args": [
+        "mcp"
+      ],
+      "env": {}
+    }
+  }
+}
