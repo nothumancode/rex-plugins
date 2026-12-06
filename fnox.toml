@@ -1,0 +1,14 @@
+default_provider = "doppler"
+
+[providers.doppler]
+type = "doppler"
+project = "default"
+config = "dev"
+
+[mcp]
+tools = ["get_secret", "request_secret", "exec"]
+
+[secrets]
+OPENAI_API_KEY = { provider = "doppler", value = "OPENAI_API_KEY" }
+OPENROUTER_API_KEY = { provider = "doppler", value = "OPENROUTER_API_KEY" }
+OPENROUTER_BASE_URL = { provider = "doppler", value = "OPENROUTER_BASE_URL" }

@@ -1,0 +1,27 @@
+# Settings for t-rex and rex-dictate.
+#
+# Set here only what you want different from the defaults: everything left
+# out follows them, including better defaults in later versions. Uncomment a
+# line to change it. `t-rex config defaults` prints every setting with what
+# it does, and `t-rex doctor` checks them.
+
+# rewrite_mode = "auto"            # t-rex: a mode name, such as "generic"
+# default_mode = "auto"            # rex-dictate: a mode name, such as "email"
+# vocabulary = ["Rex", "Claude Code", "Codex", "Ghostty", "fnox", "mise", "Lua", "Go", "MLX"]
+# preview = true                   # show the result before replacing your text
+
+[llm]
+# provider = "openai"
+# model = "gpt-6.2-sol"
+# reasoning_effort = "low"
+
+# Dictation (rex-dictate):
+[transcription]
+# provider = "openai"              # or "local", "openrouter", "vercel", or your own
+# model = "gpt-transcribe"
+# language = ""                    # "en", or "en, pt" for more than one
+
+# Another OpenAI-compatible API:
+# [providers.mine]
+# base_url = "https://api.example.com/v1"
+# api_key_env = "MINE_API_KEY"

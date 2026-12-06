@@ -1,0 +1,103 @@
+# t-rex configuration, shared with rex-dictate.
+#
+# Lives at ~/.config/t-rex/config.toml (or $XDG_CONFIG_HOME/t-rex; on Windows
+# %AppData%\t-rex). Anything left out keeps the default shown here.
+# `t-rex config path` prints where it is, and `t-rex doctor` checks every
+# setting.
+
+# The mode t-rex rewrites what you typed in: a mode name, or "auto" to
+# choose one from what the pane is running (see [auto] below).
+rewrite_mode = "auto"
+
+# The mode rex-dictate cleans up what you said in, the same way. It is apart
+# from rewrite_mode because speech often wants another mode (such as email)
+# than a line typed at a prompt.
+default_mode = "auto"
+
+# Names and terms to spell your way: people, tools, jargon. Rewrites use them,
+# and rex-dictate passes them to the transcriber as hints.
+vocabulary = ["Rex", "Claude Code", "Codex", "Ghostty", "fnox", "mise", "Lua", "Go", "MLX"]
+
+# Show the result before it replaces your text. A mode can say otherwise
+# with `preview: false` (or true) in its front matter.
+preview = true
+
+# How many lines of the pane's screen the model sees, for modes that ask for
+# context. 0 sends no screen text.
+context_lines = 40
+
+# Also copy each result to the clipboard.
+clipboard = false
+
+[capture]
+# Programs whose input line ctrl+a reaches (Home in PowerShell). In these,
+# t-rex finds the start of what you typed by moving there and back. Shells
+# with the t-rex hook (`t-rex hook zsh`) hand over their whole line instead,
+# and agent input boxes (Claude Code, Codex) are read from the screen. In
+# any other program, the first press marks where your text starts and the
+# second rewrites everything from the mark to the cursor.
+line_editors = [
+  "zsh", "bash", "fish", "sh", "dash", "ksh", "nu", "xonsh", "pwsh", "powershell",
+  "psql", "pgcli", "sqlite3", "litecli", "mysql", "mariadb", "mycli", "duckdb", "usql", "clickhouse",
+  "redis-cli", "mongosh", "python", "python3", "ipython", "node", "irb", "ghci", "lua", "ssh",
+]
+# How long a mark waits for the second press, in minutes.
+mark_minutes = 10
+
+[llm]
+# The model that rewrites text, through an OpenAI-compatible chat
+# completions API.
+provider = "openai"
+model = "gpt-6.2-sol"
+# Sent as reasoning_effort when set; the lowest effort is the fastest. A model
+# that refuses the value gets the lowest one it supports, or none. For faster
+# rewrites at some cost in judgement, use gpt-5.4-mini with "none".
+reasoning_effort = "low"
+# The model that studies your writing for the "me" mode, and writes new modes.
+style_model = "gpt-6.2-sol"
+style_reasoning_effort = "medium"
+timeout_seconds = 60
+
+[auto]
+# For "auto" (in rewrite_mode or default_mode): the first rule that names
+# the pane's program wins. Rules in your config replace this whole list. Names are matched against the program-status app (such as
+# claude-code) and the names of the foreground process and its children.
+fallback = "generic"
+
+[[auto.rules]]
+match = ["claude-code", "claude", "codex", "opencode", "aider", "gemini", "amp", "cursor-agent", "goose", "crush", "pi"]
+mode = "prompt"
+
+[[auto.rules]]
+match = ["psql", "pgcli", "sqlite3", "litecli", "mysql", "mariadb", "mycli", "duckdb", "usql", "clickhouse", "sqlcmd", "snowsql", "bq"]
+mode = "sql"
+
+[[auto.rules]]
+match = ["zsh", "bash", "fish", "sh", "dash", "ksh", "nu", "xonsh", "pwsh", "powershell", "cmd"]
+mode = "command"
+
+# Providers. Each one is an OpenAI-compatible API. The key comes from
+# api_key, else the environment variable api_key_env, else the output of
+# api_key_cmd, which runs in this config directory (so a fnox.toml beside
+# this file is found).
+
+[providers.openai]
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+api_key_cmd = ["fnox", "get", "OPENAI_API_KEY"]
+
+[providers.openrouter]
+# Models are named like openai/gpt-6.2-sol.
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+api_key_cmd = ["fnox", "get", "OPENROUTER_API_KEY"]
+
+[providers.vercel]
+# Vercel AI Gateway. Chat goes to base_url; transcription uses the gateway's
+# own endpoint, so stt_api is "vercel". Models are named like
+# openai/gpt-6.2-sol.
+base_url = "https://ai-gateway.vercel.sh/v1"
+stt_api = "vercel"
+stt_url = "https://ai-gateway.vercel.sh/v4/ai/transcription-model"
+api_key_env = "AI_GATEWAY_API_KEY"
+api_key_cmd = ["fnox", "get", "AI_GATEWAY_API_KEY"]
