@@ -71,11 +71,11 @@ draws.
 On your Mac, in a terminal (on Linux or in WSL, the same):
 
 ```sh
-mkdir -p ~/.local/bin && curl -fLo ~/.local/bin/rex-web https://github.com/nothumancode/rex-plugins/releases/latest/download/rex-web-$(uname -s)-$(uname -m) && chmod +x ~/.local/bin/rex-web && ~/.local/bin/rex-web install
+d=$(mktemp -d) && curl -fLo "$d/rex-web" https://github.com/nothumancode/rex-plugins/releases/latest/download/rex-web-$(uname -s)-$(uname -m) && chmod +x "$d/rex-web" && "$d/rex-web" install; rm -rf "$d"
 ```
 
 That downloads rex-web for this kind of machine and runs `rex-web install`,
-which does the rest. Then, for each other machine that runs your sessions:
+which puts it in `~/.local/bin` and does the rest. Then, for each other machine that runs your sessions:
 
 ```sh
 rex-web install nixos-rex      # another Rex host, by its label in `rex hosts`
@@ -91,10 +91,25 @@ the page opens beside your pane. In a terminal pane, `rex-web example.com`
 does the same.
 
 `rex-web install` ends with `rex-web doctor`, which checks everything
-rex-web needs. On this Mac it printed (shortened):
+rex-web needs. On a Mac it printed (shortened; in a Rex terminal it also
+reloads Rex's configuration, so the key works at once):
 
 ```
-SAMPLE-OUTPUT
+ok    /Users/you/.local/bin/rex-web
+Getting kb for Darwin-arm64 from rex-web 0.2.0's release…
+ok    /Users/you/.local/share/rex-web/kb/kb, with rex-web's patches (from rex-web 0.2.0's release)
+Adding the Web actions and the agent skill…
+ok    Rex actions: /Users/you/.config/rex/rex-web.lua
+ok    agent skill: /Users/you/.claude/skills/rex-web/SKILL.md
+
+rex-web 0.2.0 on darwin/arm64
+
+ok    kb         /Users/you/.local/share/rex-web/kb/kb
+ok      browser  /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+ok      menu     rex-web's items in the web view's ⋮ menu (this kb has rex-web's patches)
+ok    actions    init.lua loads /Users/you/.config/rex/rex-web.lua
+…
+Everything rex-web needs is here. Try: rex-web example.com
 ```
 
 A line starting `fix` says what is missing and how to get it; `note` lines
@@ -645,8 +660,9 @@ unless asked; the relay removes that flag, as it did before.
 | Sign-ins (Mac with Chrome 158, NixOS with Chromium 158) | Tested with a test site setting every kind of state: all of it survives closing the pane at once, a hangup and quitting; cookies reach a second web view within 2 s, a sign-out too; a view started later, or alone after another, starts signed in |
 | ⋮ menu (Mac) | Tested: every item run from kb's menu in a web view (keys sent to the pane): New tab, Copy page as Markdown and as HTML (on the clipboard), Mobile view (the view switched, the menu then offering Desktop and Automatic), a failure shown in the bar; Copy page as image to this Mac's clipboard with the Mac app named; the menu scrolling in a 14-row terminal (keys and wheel). Not yet tapped on the phone |
 | Extensions (same) | Tested: 1Password 8.12 fetched, verified and loaded; its welcome, setup and sign-in pages work (signing in needs your account and wasn't done); a test extension's content script runs, added to a running view without a restart. Linux: 6 of 7 runs passed; the one that failed ended kb within 2 s, left no message and didn't happen again |
-| Installer (Mac) | STATUS-INSTALLER |
-| Installer → another host | STATUS-HOST |
+| Installer (Mac) | Tested with the 0.2.0 release from GitHub: the Quick start line on this Mac (1.6 s; kb kept, its stamp current), and in a fresh home (kb downloaded, checked and found first, setup, doctor), with no Go or Rust on PATH; `rex-web uninstall` then setup again in a scratch home (init.lua and shell files back byte for byte) |
+| Installer → another host | Tested with a stand-in for `rex` (`testdata/fake-rex`) whose host is the same machine: in CI on Linux and macOS runners for every push (rex-web and kb from the release files, `install` run there, doctor all ok, every session closed), and from this Mac with the GitHub release to a host reporting Linux (rex-web and kb for Linux-x86_64 downloaded, checked and copied; a Mac can't run them). Not yet run on a real Linux host |
+| Nix | Built in CI on Linux and macOS for every push: rex-web reports `0.2.0 (Nix)` and its doctor finds the bundled kb, which has rex-web's patch. Not yet installed with `nix profile` on a real machine |
 
 Known limits: a web view opened before the version that follows the device
 keeps its scale until reopened; a kb started outside a

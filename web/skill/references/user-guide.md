@@ -209,9 +209,9 @@ only show them need nothing.
 
 - The first time, one line downloads rex-web for the machine from its
   GitHub release and runs `rex-web install`; nothing needs Go or Rust:
-  `mkdir -p ~/.local/bin && curl -fLo ~/.local/bin/rex-web
+  `d=$(mktemp -d) && curl -fLo "$d/rex-web"
   https://github.com/nothumancode/rex-plugins/releases/latest/download/rex-web-$(uname -s)-$(uname -m)
-  && chmod +x ~/.local/bin/rex-web && ~/.local/bin/rex-web install`.
+  && chmod +x "$d/rex-web" && "$d/rex-web" install; rm -rf "$d"` (one line).
 - `rex-web install` installs it on this machine again; `rex-web install
   HOST` on another Rex host, by its label in `rex hosts` (through Rex, no
   SSH; the host needs nothing). With Nix: `nix profile install

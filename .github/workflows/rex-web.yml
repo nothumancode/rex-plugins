@@ -229,7 +229,7 @@ jobs:
           Install on a Mac or a Linux machine (no Go or Rust needed):
 
           \`\`\`
-          mkdir -p ~/.local/bin && curl -fLo ~/.local/bin/rex-web https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/rex-web-\$(uname -s)-\$(uname -m) && chmod +x ~/.local/bin/rex-web && ~/.local/bin/rex-web install
+          d=\$(mktemp -d) && curl -fLo "\$d/rex-web" https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/rex-web-\$(uname -s)-\$(uname -m) && chmod +x "\$d/rex-web" && "\$d/rex-web" install; rm -rf "\$d"
           \`\`\`
 
           On another Rex host, from a machine that has rex-web: \`rex-web install HOST\`.
