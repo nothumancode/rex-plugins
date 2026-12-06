@@ -1,0 +1,54 @@
+# rex-dictate's settings, in the config file it shares with t-rex
+# (~/.config/t-rex/config.toml). The model that cleans up what you say, the
+# modes, the vocabulary and the providers are t-rex's: `rex-dictate config
+# defaults` prints them all.
+
+# Say "<mode> mode" at the start to switch, as in "email mode, tell Sam ...".
+voice_mode_switch = true
+
+# End with one of these to press Enter after inserting, as in
+# "... run the tests, send it". Matched at the very end only.
+submit_phrases = ["send it", "submit it", "submit", "run it", "execute it", "press enter"]
+
+# Stop recording on its own after this long.
+max_seconds = 600
+
+# Stop on its own after this many seconds of silence that follows speech.
+# 0 turns it off, so only the key, a click, or Enter stops.
+auto_stop_silence = 0
+
+[transcription]
+# A [providers.*] entry. "local" runs a model on this machine (see [local]).
+provider = "openai"
+# gpt-transcribe takes context: it is told what is being dictated, and gets
+# the top-level `vocabulary`, the mode names and the submit phrases as
+# keyword hints. Older models (gpt-4o-mini-transcribe, whisper-1) get them
+# as a glossary prompt.
+model = "gpt-transcribe"
+# The languages you speak, as ISO-639-1 codes: "en", or "en, pt" for more
+# than one. Empty lets the model detect them.
+language = ""
+timeout_seconds = 60
+
+[local]
+# The model the local server runs. parakeet-tdt-0.6b-v3 knows 25 European
+# languages and is very fast; whisper-large-v3-turbo knows 99 and honours
+# `vocabulary`. A full repository name, such as
+# mlx-community/whisper-large-v3-turbo, is used as given.
+model = "parakeet-tdt-0.6b-v3"
+# How it runs: "auto" uses MLX on Apple silicon; elsewhere ONNX Runtime for
+# Parakeet and faster-whisper (CPU, or CUDA when present) for Whisper. Or
+# "mlx", "onnx", "faster-whisper".
+backend = "auto"
+host = "127.0.0.1"
+port = 8765
+# The Python uv runs the server with.
+python = "3.12"
+# The server exits after this many idle minutes to free memory. 0 keeps it up.
+idle_minutes = 30
+
+[providers.local]
+# The server rex-dictate starts on demand, at [local] host and port. To
+# use another OpenAI-compatible server instead, such as whisper.cpp's
+# whisper-server or `whisperkit-cli serve`, set managed = false and base_url.
+managed = true

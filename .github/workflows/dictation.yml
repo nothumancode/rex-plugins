@@ -1,0 +1,50 @@
+# rex-dictate (plugins/dictation), with the t-rex it builds on: gofmt, vet
+# for every system it runs on, and the tests on Linux and macOS.
+name: dictation
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "plugins/dictation/**"
+      - "plugins/t-rex/**"
+      - ".github/workflows/dictation.yml"
+  pull_request:
+    paths:
+      - "plugins/dictation/**"
+      - "plugins/t-rex/**"
+      - ".github/workflows/dictation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dictation-${{ github.ref }}
+  cancel-in-progress: true
+
+# Built as its own module (go.mod), not in the repository's go.work.
+env:
+  GOWORK: "off"
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: plugins/dictation
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: plugins/dictation/go.mod
+          cache-dependency-path: plugins/dictation/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: go vet, for macOS, Linux and Windows
+        run: make vet-all
+      - run: go test -race -count=1 ./...

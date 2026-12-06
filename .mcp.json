@@ -7,6 +7,14 @@
         "mcp"
       ],
       "env": {}
+    },
+    "fnox": {
+      "type": "stdio",
+      "command": "fnox",
+      "args": [
+        "mcp"
+      ],
+      "env": {}
     }
   }
 }
