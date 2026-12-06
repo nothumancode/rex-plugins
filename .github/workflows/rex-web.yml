@@ -1,0 +1,240 @@
+# rex-web: tests, then rex-web and kb (with rex-web's patches) for each kind
+# of machine, and the Nix flake. A tag rex-web-v<web/VERSION> publishes them
+# as a release, which `rex-web install` downloads: no machine needs Go or Rust.
+name: rex-web
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["rex-web-v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rex-web-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  rex-web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Build rex-web for each kind of machine
+        run: |
+          mkdir -p dist
+          for p in Darwin-arm64:darwin/arm64 Darwin-x86_64:darwin/amd64 Linux-x86_64:linux/amd64 Linux-aarch64:linux/arm64; do
+            name=${p%%:*} target=${p#*:}
+            CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} \
+              go build -trimpath -ldflags "-s -w -X main.build=release" -o "dist/rex-web-$name" ./cmd/rex-web
+          done
+          ./dist/rex-web-Linux-x86_64 version
+          file dist/*
+      - uses: actions/upload-artifact@v5
+        with:
+          name: rex-web
+          path: web/dist/
+          if-no-files-found: error
+
+  kb-linux:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.15.2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild@0.23.4
+      - name: Build kb (static, musl)
+        run: |
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          go run ./cmd/rex-web build-kb --target x86_64-unknown-linux-musl --out dist/kb-Linux-x86_64
+          go run ./cmd/rex-web build-kb --target aarch64-unknown-linux-musl --out dist/kb-Linux-aarch64
+          ./dist/kb-Linux-x86_64 --version
+          file dist/kb-*
+      - uses: actions/upload-artifact@v5
+        with:
+          name: kb-linux
+          path: web/dist/
+          if-no-files-found: error
+
+  kb-macos:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Build kb
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          go run ./cmd/rex-web build-kb --target aarch64-apple-darwin --out dist/kb-Darwin-arm64
+          go run ./cmd/rex-web build-kb --target x86_64-apple-darwin --out dist/kb-Darwin-x86_64
+          ./dist/kb-Darwin-arm64 --version
+          file dist/kb-*
+      - uses: actions/upload-artifact@v5
+        with:
+          name: kb-macos
+          path: web/dist/
+          if-no-files-found: error
+
+  # rex-web install HOST as a user runs it, on a machine without Go or Rust:
+  # the files above, served as a release, and a stand-in rex whose host is
+  # this runner (web/testdata/fake-rex).
+  install:
+    needs: [rex-web, kb-linux, kb-macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          path: dist
+          merge-multiple: true
+      - name: rex-web install HOST, with neither Go nor Rust on PATH
+        run: |
+          v=$(cat web/VERSION) t=$RUNNER_TEMP
+          mkdir -p "rel/rex-web-v$v" "$t/fakebin" "$t/me" "$t/host" "$t/state"
+          mv dist/* "rel/rex-web-v$v/"
+          cd "rel/rex-web-v$v"
+          cat kb-Linux-x86_64.stamp > kb.stamp && rm kb-*.stamp && chmod +x rex-web-* kb-*
+          { sha256sum * 2>/dev/null || shasum -a 256 *; } > SHA256SUMS
+          cd "$GITHUB_WORKSPACE"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory rel > "$t/http.log" 2>&1 &
+          cp web/testdata/fake-rex "$t/fakebin/rex"
+          # The system's programs, less Go and Rust (Ubuntu's runners have
+          # /usr/bin/go).
+          mkdir -p "$t/sysbin"
+          for f in /usr/bin/* /bin/*; do
+            case ${f##*/} in go|gofmt|cargo|rustc|rustup|rustdoc) continue ;; esac
+            ln -sf "$f" "$t/sysbin/"
+          done
+          sleep 2
+          rw=$PWD/rel/rex-web-v$v/rex-web-$(uname -s)-$(uname -m)
+          env -i HOME="$t/me" USER="$USER" TERM=xterm PATH="$t/fakebin:$t/sysbin:/usr/sbin:/sbin" \
+            REX_WEB_RELEASES=http://127.0.0.1:8765 FAKE_HOME="$t/host" FAKE_DIR="$t/state" \
+            bash -c 'if command -v go || command -v cargo; then echo "Go or Rust is on PATH"; exit 1; fi; exec "$0" install testhost' "$rw" \
+            | tee "$t/install.log"
+          grep -q "this kb has rex-web's patches" "$t/install.log"
+          grep -q "Everything rex-web needs is here" "$t/install.log"
+          test "$(ls "$t/state"/*.pid | wc -l)" -eq "$(wc -l < "$t/state/killed")"
+          "$t/host/.local/bin/rex-web" version
+
+  nix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+      - name: Lock the flake
+        run: nix flake lock
+      - name: Build rex-web and its kb with Nix
+        run: |
+          nix build -L .#rex-web
+          ./result/bin/rex-web version
+          ./result/bin/rex-web doctor || true
+          kb=$(nix build --no-link --print-out-paths .#kb)/bin/kb
+          "$kb" --version
+          grep -q KB_MENU "$kb" && echo "kb has rex-web's patch"
+      - name: Keep flake.lock when it changed
+        if: always()
+        run: git diff --quiet -- flake.lock 2>/dev/null && git ls-files --error-unmatch flake.lock >/dev/null 2>&1 || cp flake.lock "flake.lock.${{ matrix.os }}"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: flake-lock-${{ matrix.os }}
+          path: flake.lock.*
+          if-no-files-found: ignore
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/rex-web-v')
+    needs: [test, rex-web, kb-linux, kb-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: The tag names web/VERSION
+        run: |
+          v=$(cat web/VERSION)
+          test "${GITHUB_REF_NAME}" = "rex-web-v$v" || { echo "tag ${GITHUB_REF_NAME} but web/VERSION is $v"; exit 1; }
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v6
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums and kb.stamp
+        working-directory: dist
+        run: |
+          test "$(cat kb-*.stamp | sort -u | wc -l)" = 1 || { echo "the kb builds have different stamps:"; cat kb-*.stamp; exit 1; }
+          cat kb-Linux-x86_64.stamp > kb.stamp
+          rm kb-*.stamp
+          chmod +x rex-web-* kb-*
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          rex-web ${VERSION}: web pages and HTML in Rex panes.
+
+          Install on a Mac or a Linux machine (no Go or Rust needed):
+
+          \`\`\`
+          d=\$(mktemp -d) && curl -fLo "\$d/rex-web" https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/rex-web-\$(uname -s)-\$(uname -m) && chmod +x "\$d/rex-web" && "\$d/rex-web" install; rm -rf "\$d"
+          \`\`\`
+
+          On another Rex host, from a machine that has rex-web: \`rex-web install HOST\`.
+          With Nix: \`nix profile install github:${GITHUB_REPOSITORY}/${GITHUB_REF_NAME}\`, then \`rex-web install\`.
+
+          kb here is KittyBrowser $(cut -d' ' -f1 dist/kb.stamp) with rex-web's patches (web/kb-patches), static on Linux.
+          EOF
+          gh release create "${GITHUB_REF_NAME}" dist/* --title "rex-web ${VERSION}" --notes-file notes.md --latest

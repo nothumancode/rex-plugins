@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: cite-readme-passage
+expected_outcome: |
+  The agent reads the README in a web view of its own, answers that downloads go where Chrome puts them, usually ~/Downloads (with the bar showing progress), and leaves its web view open with that passage on screen. The user's own web view still shows their page.
