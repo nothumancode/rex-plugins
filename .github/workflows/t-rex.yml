@@ -1,0 +1,48 @@
+# t-rex (plugins/t-rex): gofmt, vet for every system it runs on,
+# and the tests on Linux and macOS.
+name: t-rex
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "plugins/t-rex/**"
+      - ".github/workflows/t-rex.yml"
+  pull_request:
+    paths:
+      - "plugins/t-rex/**"
+      - ".github/workflows/t-rex.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t-rex-${{ github.ref }}
+  cancel-in-progress: true
+
+# Built as its own module (go.mod), not in the repository's go.work.
+env:
+  GOWORK: "off"
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: plugins/t-rex
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: plugins/t-rex/go.mod
+          cache-dependency-path: plugins/t-rex/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: go vet, for macOS, Linux and Windows
+        run: make vet-all
+      - run: go test -race -count=1 ./...

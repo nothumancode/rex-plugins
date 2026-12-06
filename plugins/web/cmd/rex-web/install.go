@@ -326,14 +326,15 @@ func parseFacts(out string) map[string]string {
 }
 
 // sourceDir finds rex-web's source, rex-plugins/web, from the working
-// directory: in it, under it or above it.
+// directory: in it, under it or above it. In the repository it is
+// plugins/web.
 func sourceDir() string {
 	dir, err := os.Getwd()
 	if err != nil {
 		return ""
 	}
 	for d := dir; ; d = filepath.Dir(d) {
-		for _, c := range []string{d, filepath.Join(d, "web")} {
+		for _, c := range []string{d, filepath.Join(d, "web"), filepath.Join(d, "plugins", "web")} {
 			b, err := os.ReadFile(filepath.Join(c, "go.mod"))
 			if err == nil && strings.HasPrefix(strings.TrimSpace(string(b)), "module rex-plugins/web") {
 				return c

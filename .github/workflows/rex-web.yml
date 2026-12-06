@@ -1,17 +1,35 @@
-# rex-web: tests, then rex-web and kb (with rex-web's patches) for each kind
-# of machine, and the Nix flake. A tag rex-web-v<web/VERSION> publishes them
-# as a release, which `rex-web install` downloads: no machine needs Go or Rust.
+# rex-web (plugins/web): tests, then rex-web and kb (with rex-web's patches)
+# for each kind of machine, and the Nix flake. A tag
+# rex-web-v<plugins/web/VERSION> publishes them as a release, which `rex-web
+# install` downloads: no machine needs Go or Rust.
 name: rex-web
 
+# Pushes and pull requests that change rex-web or the flake; a tag always
+# runs (path filters don't apply to tags).
 on:
   push:
     branches: ["**"]
     tags: ["rex-web-v*"]
+    paths:
+      - "plugins/web/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/rex-web.yml"
   pull_request:
+    paths:
+      - "plugins/web/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/rex-web.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# rex-web is built as its own module, as the release and Nix build it, not
+# in the repository's go.work.
+env:
+  GOWORK: "off"
 
 concurrency:
   group: rex-web-${{ github.ref }}
@@ -26,7 +44,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: web
+        working-directory: plugins/web
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -42,7 +60,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: web
+        working-directory: plugins/web
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -62,14 +80,14 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: rex-web
-          path: web/dist/
+          path: plugins/web/dist/
           if-no-files-found: error
 
   kb-linux:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: web
+        working-directory: plugins/web
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -92,14 +110,14 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: kb-linux
-          path: web/dist/
+          path: plugins/web/dist/
           if-no-files-found: error
 
   kb-macos:
     runs-on: macos-latest
     defaults:
       run:
-        working-directory: web
+        working-directory: plugins/web
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -116,12 +134,12 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: kb-macos
-          path: web/dist/
+          path: plugins/web/dist/
           if-no-files-found: error
 
   # rex-web install HOST as a user runs it, on a machine without Go or Rust:
   # the files above, served as a release, and a stand-in rex whose host is
-  # this runner (web/testdata/fake-rex).
+  # this runner (plugins/web/testdata/fake-rex).
   install:
     needs: [rex-web, kb-linux, kb-macos]
     strategy:
@@ -137,7 +155,7 @@ jobs:
           merge-multiple: true
       - name: rex-web install HOST, with neither Go nor Rust on PATH
         run: |
-          v=$(cat web/VERSION) t=$RUNNER_TEMP
+          v=$(cat plugins/web/VERSION) t=$RUNNER_TEMP
           mkdir -p "rel/rex-web-v$v" "$t/fakebin" "$t/me" "$t/host" "$t/state"
           mv dist/* "rel/rex-web-v$v/"
           cd "rel/rex-web-v$v"
@@ -145,7 +163,7 @@ jobs:
           { sha256sum * 2>/dev/null || shasum -a 256 *; } > SHA256SUMS
           cd "$GITHUB_WORKSPACE"
           python3 -m http.server 8765 --bind 127.0.0.1 --directory rel > "$t/http.log" 2>&1 &
-          cp web/testdata/fake-rex "$t/fakebin/rex"
+          cp plugins/web/testdata/fake-rex "$t/fakebin/rex"
           # The system's programs, less Go and Rust (Ubuntu's runners have
           # /usr/bin/go).
           mkdir -p "$t/sysbin"
@@ -201,10 +219,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
-      - name: The tag names web/VERSION
+      - name: The tag names plugins/web/VERSION
         run: |
-          v=$(cat web/VERSION)
-          test "${GITHUB_REF_NAME}" = "rex-web-v$v" || { echo "tag ${GITHUB_REF_NAME} but web/VERSION is $v"; exit 1; }
+          v=$(cat plugins/web/VERSION)
+          test "${GITHUB_REF_NAME}" = "rex-web-v$v" || { echo "tag ${GITHUB_REF_NAME} but plugins/web/VERSION is $v"; exit 1; }
           echo "VERSION=$v" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v6
         with:
@@ -235,6 +253,6 @@ jobs:
           On another Rex host, from a machine that has rex-web: \`rex-web install HOST\`.
           With Nix: \`nix profile install github:${GITHUB_REPOSITORY}/${GITHUB_REF_NAME}\`, then \`rex-web install\`.
 
-          kb here is KittyBrowser $(cut -d' ' -f1 dist/kb.stamp) with rex-web's patches (web/kb-patches), static on Linux.
+          kb here is KittyBrowser $(cut -d' ' -f1 dist/kb.stamp) with rex-web's patches (plugins/web/kb-patches), static on Linux.
           EOF
           gh release create "${GITHUB_REF_NAME}" dist/* --title "rex-web ${VERSION}" --notes-file notes.md --latest

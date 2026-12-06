@@ -216,7 +216,7 @@ only show them need nothing.
   HOST` on another Rex host, by its label in `rex hosts` (through Rex, no
   SSH; the host needs nothing). With Nix: `nix profile install
   github:nothumancode/rex-plugins`, then `rex-web install`. `rex-web
-  install --help` and the README, `web/README.md`, have the details.
+  install --help` and the README, `plugins/web/README.md`, have the details.
 - **Update:** the first-time line again, then `rex-web install HOST` for
   each other host; reopen web views.
 - **Remove:** `rex-web uninstall` (`--dry-run` first shows what it removes;

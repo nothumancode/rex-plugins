@@ -264,7 +264,7 @@ your sign-ins, and says how to remove them.
 For changing rex-web, with Go:
 
 ```sh
-git clone https://github.com/nothumancode/rex-plugins && cd rex-plugins/web
+git clone https://github.com/nothumancode/rex-plugins && cd rex-plugins/plugins/web
 go run ./cmd/rex-web install           # this machine
 go run ./cmd/rex-web install HOST      # another host: rex-web is built for it from this source
 ```
@@ -275,7 +275,7 @@ with cargo-zigbuild and zig, or mise to fetch them.
 
 ### Releasing
 
-Set `web/VERSION`, commit, and push a tag for it:
+Set `plugins/web/VERSION`, commit, and push a tag for it:
 
 ```sh
 git tag rex-web-v0.2.0 && git push origin rex-web-v0.2.0

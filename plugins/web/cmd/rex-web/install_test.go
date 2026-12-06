@@ -56,12 +56,16 @@ func TestExitLine(t *testing.T) {
 }
 
 func TestSourceDir(t *testing.T) {
-	wd, _ := os.Getwd() // web/cmd/rex-web
+	wd, _ := os.Getwd() // plugins/web/cmd/rex-web
 	want, _ := filepath.Abs(filepath.Join(wd, "..", ".."))
 	if got := sourceDir(); got != want {
 		t.Fatalf("from %s: %s, want %s", wd, got, want)
 	}
-	t.Chdir(filepath.Dir(want)) // the repository's root: web/ below it
+	t.Chdir(filepath.Dir(want)) // plugins/: web/ below it
+	if got := sourceDir(); got != want {
+		t.Fatalf("from plugins/: %s", got)
+	}
+	t.Chdir(filepath.Dir(filepath.Dir(want))) // the repository's root: plugins/web/ below it
 	if got := sourceDir(); got != want {
 		t.Fatalf("from the root: %s", got)
 	}

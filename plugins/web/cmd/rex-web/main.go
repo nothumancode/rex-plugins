@@ -25,7 +25,7 @@ import (
 	"rex-plugins/web/internal/target"
 )
 
-// version is rex-web's version, from web/VERSION.
+// version is rex-web's version, from plugins/web/VERSION.
 var version = strings.TrimSpace(web.Version)
 
 // build says how this rex-web was built: "release" by the release workflow,

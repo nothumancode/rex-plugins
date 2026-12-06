@@ -46,7 +46,7 @@ still just after the result.
 
 ## Install
 
-From a copy of this repository:
+At the top of a copy of this repository:
 
 ```sh
 ./install.sh t-rex    # t-rex alone
@@ -95,8 +95,8 @@ servers through Rex; Rex for iOS runs them on the session's server. The shell
 hook is read on the machine running t-rex, so in a session on another server
 t-rex reads the line off the screen instead.
 
-`make dist` builds t-rex for macOS, Linux and Windows (amd64 and arm64) into
-`dist/`. Copy one to the machine and run its `install`; on Windows, which
+`make dist`, here or at the top of the repository, builds t-rex for macOS,
+Linux and Windows (amd64 and arm64) into `dist/`. Copy one to the machine and run its `install`; on Windows, which
 has no `sh` for `install.sh`, that is `.\t-rex-windows-amd64.exe install`.
 
 **Rex servers older than API revision 35** have no way to type keys into a
@@ -311,8 +311,9 @@ config      Show where the config is, or create it (path, dir, init, show, defau
 
 ## Layout
 
-t-rex is the core that rex-dictate builds on; both are in the repository's
-one Go module.
+t-rex is the core that rex-dictate (`../dictation`) builds on. It is its own
+Go module, `rex-plugins/t-rex`, which rex-dictate's requires: keep what it
+uses outside `internal/`. `make test`, `make vet-all` here.
 
 ```
 cmd/t-rex/   the CLI

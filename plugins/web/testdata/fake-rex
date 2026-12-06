@@ -3,7 +3,7 @@
 # the host's commands run on this machine, with HOME=$FAKE_HOME. State
 # (screens, process ids, the sessions killed) goes in $FAKE_DIR. With
 # FAKE_REMOTE_PATH, the host's commands find programs there first (such as
-# a uname that answers Linux). The CI workflow uses it; see web/README.md.
+# a uname that answers Linux). The CI workflow uses it; see plugins/web/README.md.
 [ "$1" = -S ] && shift 2
 d=$FAKE_DIR
 case $1 in

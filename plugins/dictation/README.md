@@ -39,7 +39,7 @@ and on each server you reach from Rex for iOS.
 
 ## Install
 
-From a copy of this repository:
+At the top of a copy of this repository:
 
 ```sh
 ./install.sh          # rex-dictate and t-rex
@@ -83,8 +83,9 @@ or turn it on in System Settings > Privacy & Security > Microphone. On
 Windows, "Let desktop apps access your microphone" must be on in Settings >
 Privacy & security > Microphone.
 
-To build for other machines from a Mac, `make dist` puts Linux and Windows
-binaries (amd64 and arm64) in `dist/`, using zig as the C compiler
+To build for other machines from a Mac, `make dist` (here, or at the top of
+the repository) puts Linux and Windows binaries (amd64 and arm64) in `dist/`,
+with t-rex for every system, using zig as the C compiler
 (`make dist ZIG=/path/to/zig`). Copy `rex-dictate-…` and `t-rex-…` for the
 machine into one folder there and run `./rex-dictate-linux-amd64 install`
 (on Windows, `.\rex-dictate-windows-amd64.exe install`), which installs
@@ -350,8 +351,10 @@ to try everything without a microphone (`say -o s.aiff "hello"` and
 ## Layout
 
 rex-dictate is the speech half; the rest (modes, the model call, providers
-and keys, the config, the Rex API) is t-rex's, in `../t-rex`. Both are in
-the repository's one Go module.
+and keys, the config, the Rex API) is t-rex's, in `../t-rex`. Each is its own
+Go module: `rex-plugins/dictation` requires `rex-plugins/t-rex`, through a
+`replace` to `../t-rex` in `go.mod` (and the repository's `go.work`).
+`make test`, `make vet-all` here.
 
 ```
 cmd/rex-dictate/   CLI

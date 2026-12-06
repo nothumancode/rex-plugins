@@ -25,7 +25,7 @@ else
   exec rex split -b "$anchor" --split=below --ratio 20 --label rex-web --keep-open -- \
     printf '%s\n' "rex-web isn't installed on $(hostname), where this session runs." \
     'To install it, on your Mac run:  rex-web install HOST   (HOST as rex hosts lists it)' \
-    'or see https://github.com/nothumancode/rex-plugins/tree/main/web#install'
+    'or see https://github.com/nothumancode/rex-plugins/tree/main/plugins/web#install'
 fi
 out=$("$bin" "$@" 2>&1) && exit 0
 exec rex split -b "$anchor" --split=below --ratio 20 --label rex-web --keep-open -- printf '%s\n' "$out"
