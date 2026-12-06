@@ -1,0 +1,34 @@
+# rex-doppler: lint install.sh, then install with it on Linux, here and on a
+# second Rex server that stands for another host (doppler/test/install-test.sh).
+name: rex-doppler
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["doppler/**", ".github/workflows/rex-doppler.yml"]
+  pull_request:
+    paths: ["doppler/**", ".github/workflows/rex-doppler.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rex-doppler-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Lint install.sh, the part it runs on a host, and the test
+        run: |
+          shellcheck -s sh doppler/install.sh doppler/test/install-test.sh
+          sed -n '/^onhost() {/,/^ONHOST_END$/p' doppler/install.sh | sed '1,2d;$d' > "$RUNNER_TEMP/onhost.sh"
+          shellcheck -s sh "$RUNNER_TEMP/onhost.sh"
+          dash -n doppler/install.sh
+      - name: Install Rex
+        run: curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sudo sh -s -- --tarball
+      - name: install.sh, here and on another Rex host
+        run: sh doppler/test/install-test.sh
