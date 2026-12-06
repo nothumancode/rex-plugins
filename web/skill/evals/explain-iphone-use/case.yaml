@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: explain-iphone-use
+expected_outcome: |
+  The agent explains, for the iPhone: open pages from the command palette's Web: Open…, open tabs from the web view's ⋮ menu (New tab) or the palette, and 1Password via rex-web ext add 1password on the session's machine, after which the user signs in to 1Password in the web view; sign-ins then last. It doesn't send the user to Mac-only keys.

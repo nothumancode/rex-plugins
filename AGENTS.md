@@ -11,6 +11,7 @@ Consult (and keep updated) './references/' for other sources of information that
 
 ## Plugins
 
+- `web/` - rex-web: web pages and agent-made HTML in Rex panes (kb: headless Chrome). See web/README.md.
 - `t-rex/` - rewrites the text you just typed in a pane, in place, for a mode: command, prompt, SQL, email… (`t-rex`), with an extension for pi. The core `dictation/` builds on. See `t-rex/README.md`.
 - `dictation/` - voice dictation with LLM cleanup and modes (`rex-dictate`). See `dictation/README.md`.
 

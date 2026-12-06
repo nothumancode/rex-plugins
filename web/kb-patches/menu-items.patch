@@ -1,0 +1,635 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 289d5c5..ab8a4d2 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,16 @@ Notable changes to kb. The format follows
+ 
+ ## Unreleased
+ 
++- `KB_MENU` names a file of items to add at the top of the ⋮ menu, each
++  running a command: what runs kb in a pane (a terminal multiplexer, a
++  tool) can offer its own actions there, such as a new tab or copying the
++  page in a format of its own. The file is read each time the menu opens,
++  so its items can change. The command runs without the terminal; the bar
++  shows the first line it prints, or the first line of its errors.
++- The ⋮ menu scrolls in a pane too short for it, as a split on a phone is:
++  ▲ and ▼ on its edges say there is more, a click on one turns a page, and
++  the wheel and the arrow keys move through it. Before, its last rows were
++  drawn over each other at the bottom of the pane.
+ - `kb bench` no longer has its two JPEG modes (`jpeg 100` and `jpeg 90`,
+   pixels by file). kb only ever asks Chrome for PNG frames, so it no longer
+   decodes JPEG, and depends on one fewer crate (`zune-jpeg`).
+diff --git a/README.md b/README.md
+index ea34f95..0741aea 100644
+--- a/README.md
++++ b/README.md
+@@ -194,7 +194,7 @@ click the address to edit it, and click, drag and scroll the page.
+ | Cmd+R or Ctrl+R | Reload |
+ | Cmd+C or Ctrl+C | Copy the selection (or the address while editing it) to the system clipboard |
+ | Ctrl+Shift+C or Cmd+Shift+C | Inspect: hover to outline elements, click one for its selector, size and styles |
+-| Alt+F or Alt+E, or ⋮ in the bar | The menu: Find in page; Close window, when there's one to close; Zoom (− and + step it with the menu left open, the percentage resets it; Left, Right and Enter on the row); Select element (inspect), View source (the page's HTML in `$EDITOR`), Network performance (the slowest requests and load times), Developer tools (with `--devtools`); Keyboard shortcuts, Quit browser |
++| Alt+F or Alt+E, or ⋮ in the bar | The menu: Find in page; Close window, when there's one to close; Zoom (− and + step it with the menu left open, the percentage resets it; Left, Right and Enter on the row); Select element (inspect), View source (the page's HTML in `$EDITOR`), Network performance (the slowest requests and load times), Developer tools (with `--devtools`); Keyboard shortcuts, Quit browser. Above them, any items `KB_MENU` adds. In a pane too short for it all, the menu scrolls: ▲ and ▼ on its edges say there is more, and a click on one, the wheel or the arrow keys move through it |
+ | F12, Ctrl+Shift+I or Cmd+Alt+I | Open Chrome DevTools for the page (start kb with `--devtools`) |
+ | Ctrl+= and Ctrl+- | Zoom in and out; the zoom shows at the right of the bar |
+ | Ctrl+0 | Zoom to 100%, or out until a page too wide for the pane fits |
+@@ -332,6 +332,7 @@ can't see or drive. See
+ | `~/.kittybrowser/keys` | Key bindings; `kb keys` shows the format and what's bound |
+ | `KB_CHROME` | The browser to run, if kb doesn't find one |
+ | `KB_CHROME_ARGS` | Extra flags for Chrome, separated by spaces |
++| `KB_MENU` | A file of items to add at the top of the ⋮ menu, each running a command: a JSON array such as `[{"label": "New tab", "keys": "Ctrl+T", "run": ["mytool", "new-tab"]}, "-", {"label": "Copy as Markdown", "run": ["mytool", "copy"]}]`, with `"-"` between groups and `keys` only shown. Read each time the menu opens. The command runs on its own, without the terminal, with `KB_INSTANCE` naming this kb for `kb ctl`; the first line it prints is shown in the bar, or if it fails, the first line of its errors |
+ | `KB_EXTENSIONS=1` | Let the browser load extensions; by default kb turns them off, including ones synced to a signed-in profile, and ones named with `--load-extension` in `KB_CHROME_ARGS` |
+ | `KB_TRANSFER=pty` | Always send frames through the terminal, never by file |
+ | `KB_TRANSFER=png` | Through the terminal, and each frame whole as a PNG: for a terminal that shows kb's page broken over ssh |
+diff --git a/src/app.rs b/src/app.rs
+index 2cdf80c..a4733e0 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -321,6 +321,9 @@ enum Msg {
+     ChromeClosed,
+     /// The terminal has taken the last frame drawn (see `term::reached`).
+     Written,
++    /// A command that an item KB_MENU added ran has ended: the first line it
++    /// printed, or why it failed.
++    Ran(Result<String, String>),
+ }
+ 
+ /// Where the wheel was turned, in page pixels, and the keys held.
+@@ -565,6 +568,8 @@ struct App {
+     cursor: Option<AgentCursor>,
+     /// The ⋮ menu while it is open, and where it was drawn.
+     menu: Option<Menu>,
++    /// Says when a command run from the menu ends (`Msg::Ran`).
++    ran: mpsc::Sender<Msg>,
+     menu_rect: Option<ui::Rect>,
+     /// The page's HTML, asked for to view it in the user's editor; the
+     /// editor while it has the pane, and the command it was; and the
+@@ -646,6 +651,7 @@ fn browse(
+     let (tx, rx) = mpsc::channel();
+     let instance = control::id().unwrap_or_default();
+     let commands = tx.clone();
++    let ran = tx.clone();
+     let socket = claim.socket.clone();
+     claim.listen(move |request| commands.send(Msg::Control(request)).is_ok());
+     let written = tx.clone();
+@@ -792,6 +798,7 @@ fn browse(
+         cursor: None,
+         menu: None,
+         menu_rect: None,
++        ran,
+         source_request: None,
+         editor: None,
+         source_folders: Vec::new(),
+@@ -1153,6 +1160,13 @@ fn browse(
+                 }
+                 // Only to wake the loop, to draw what waited.
+                 Msg::Written => {}
++                Msg::Ran(result) => {
++                    match result {
++                        Ok(line) if line.is_empty() => {}
++                        Ok(line) | Err(line) => app.note(&line),
++                    }
++                    redraw = true;
++                }
+             }
+         }
+         if let Some(result) = quit {
+@@ -2299,7 +2313,9 @@ impl App {
+             // Blank cells show the page image under them again.
+             self.uncover(out, old);
+         }
+-        let Some(menu) = &self.menu else { return };
++        let rows = self.window.rows;
++        let Some(menu) = &mut self.menu else { return };
++        menu.fit(rows);
+         // The first key bound to each item's action, as Chrome shows them.
+         let bindings = &self.bindings;
+         let keys = |item: menu::Item| {
+@@ -2319,7 +2335,12 @@ impl App {
+             in_kitty: (self.support.kitty && self.support.sixel && self.ascii.is_none())
+                 .then_some(self.sixel.is_none()),
+         };
+-        self.menu = Some(Menu::new(offer));
++        let extras = menu_extras().unwrap_or_else(|error| {
++            log(format_args!("KB_MENU: {error}"));
++            self.note(&format!("KB_MENU: {error}"));
++            Vec::new()
++        });
++        self.menu = Some(Menu::with_extras(offer, extras));
+         if let Some(splash) = &mut self.splash {
+             splash.again();
+         }
+@@ -2344,8 +2365,14 @@ impl App {
+ 
+     /// Do what the menu's item is for.
+     fn choose(&mut self, item: menu::Item) {
++        let extra = self.menu.as_ref().and_then(|menu| menu.extra(item)).cloned();
+         self.close_menu();
+         match item {
++            menu::Item::Extra(_) => {
++                if let Some(extra) = extra {
++                    self.run_extra(extra);
++                }
++            }
+             menu::Item::ViewSource => {
+                 self.source_request = Some(self.chrome.evaluate_value(SOURCE));
+             }
+@@ -2369,6 +2396,46 @@ impl App {
+         }
+     }
+ 
++    /// Run the command of an item KB_MENU added, apart from kb: without the
++    /// terminal, in a process group of its own, and without waiting for it.
++    /// KB_INSTANCE names this kb, for `kb ctl` in it. When it ends, the first
++    /// line it printed is shown as a note; if it failed, the first line of
++    /// its errors.
++    fn run_extra(&mut self, extra: menu::Extra) {
++        use std::os::unix::process::CommandExt;
++        use std::process::{Command, Stdio};
++        let Some((program, args)) = extra.run.split_first() else { return };
++        log(format_args!("menu: {}: {:?}", extra.label, extra.run));
++        let child = Command::new(program)
++            .args(args)
++            .env("KB_INSTANCE", &self.instance)
++            .stdin(Stdio::null())
++            .stdout(Stdio::piped())
++            .stderr(Stdio::piped())
++            .process_group(0)
++            .spawn();
++        let child = match child {
++            Ok(child) => child,
++            Err(error) => {
++                self.note(&format!("{}: {error}", extra.label));
++                return;
++            }
++        };
++        let ran = self.ran.clone();
++        let label = extra.label;
++        std::thread::spawn(move || {
++            let result = match child.wait_with_output() {
++                Ok(output) if output.status.success() => Ok(first_line(&output.stdout)),
++                Ok(output) => Err(Some(first_line(&output.stderr))
++                    .filter(|line| !line.is_empty())
++                    .unwrap_or_else(|| format!("{label} failed"))),
++                Err(error) => Err(format!("{label}: {error}")),
++            };
++            log(format_args!("menu: {label}: {result:?}"));
++            let _ = ran.send(Msg::Ran(result));
++        });
++    }
++
+     /// Open `html`, the page's source, in the user's editor in this pane, as
+     /// git does for a commit message: kb lends the terminal to the editor and
+     /// takes it back when the editor exits (see `check_editor`). Meanwhile kb
+@@ -2759,6 +2826,8 @@ impl App {
+                     menu::Outcome::Choose(item) => self.choose(item),
+                     menu::Outcome::Zoom(step) => self.zoom_from_menu(step),
+                 },
++                // A menu taller than the pane scrolls.
++                MouseKind::Wheel(_, dy) => return menu.wheel(dy as isize),
+                 _ => {}
+             }
+             return true;
+@@ -2948,6 +3017,22 @@ impl App {
+     }
+ }
+ 
++/// The items the file KB_MENU names adds to the ⋮ menu, read each time the
++/// menu opens. No file, no items.
++fn menu_extras() -> Result<Vec<Vec<menu::Extra>>, String> {
++    let Some(path) = std::env::var_os("KB_MENU").filter(|path| !path.is_empty()) else { return Ok(Vec::new()) };
++    match std::fs::read_to_string(&path) {
++        Ok(text) => menu::extras(&text),
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
++        Err(error) => Err(error.to_string()),
++    }
++}
++
++/// The first line of a command's output that has something on it.
++fn first_line(output: &[u8]) -> String {
++    String::from_utf8_lossy(output).lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().to_owned()
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/src/menu.rs b/src/menu.rs
+index 30a6fa8..944d00e 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -10,6 +10,15 @@
+ //! ASCII mode, the page drawn in characters, is among the tools, after
+ //! Select element; once on, the same item leaves it. A terminal that can't
+ //! draw images has no other mode, so there the item isn't shown.
++//!
++//! What runs kb can add items of its own, at the top, from a file that
++//! KB_MENU names (see `extras`): each runs a command when chosen. The file is
++//! read each time the menu opens, so what writes it can change the items
++//! meanwhile.
++//!
++//! In a pane too short for all of it (a split on a phone), the menu shows
++//! what fits and scrolls: ▲ and ▼ on its edges say there is more, a click on
++//! one turns a page, and the wheel and the arrow keys move through it.
+ 
+ use crate::keys::Action;
+ use crate::term::input::{Key, KeyCode};
+@@ -42,6 +51,8 @@ pub enum Item {
+     Shortcuts,
+     /// Quit kb, once it has asked.
+     Quit,
++    /// One of the items KB_MENU's file adds, by its place among them.
++    Extra(usize),
+ }
+ 
+ impl Item {
+@@ -55,7 +66,7 @@ impl Item {
+             Item::Shortcuts => Some(Action::Help),
+             Item::Quit => Some(Action::Quit),
+             // The zoom row shows its buttons where the keys would go.
+-            Item::Zoom | Item::Ascii | Item::Kitty | Item::ViewSource | Item::Network => None,
++            Item::Zoom | Item::Ascii | Item::Kitty | Item::ViewSource | Item::Network | Item::Extra(_) => None,
+         }
+     }
+ }
+@@ -78,6 +89,54 @@ pub struct Offer {
+     pub in_kitty: Option<bool>,
+ }
+ 
++/// An item that KB_MENU's file adds: what it says, the keys shown beside it
++/// (kb doesn't bind them; what runs kb may have), and the command it runs,
++/// a program and its arguments.
++#[derive(Clone, PartialEq, Debug)]
++pub struct Extra {
++    pub label: String,
++    pub keys: String,
++    pub run: Vec<String>,
++}
++
++/// The groups of items in a KB_MENU file: a JSON array of items, with "-"
++/// between groups, as in
++///
++/// ```json
++/// [{"label": "New tab", "keys": "Ctrl+T", "run": ["mytool", "new-tab"]},
++///  "-",
++///  {"label": "Copy as Markdown", "run": ["mytool", "copy", "md"]}]
++/// ```
++///
++/// `keys` may be left out. Labels and keys lose what the terminal would take
++/// as escapes.
++pub fn extras(text: &str) -> Result<Vec<Vec<Extra>>, String> {
++    use serde_json::Value;
++    let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
++    let entries = value.as_array().ok_or("not a JSON array of items")?;
++    let mut groups = vec![Vec::new()];
++    for (n, entry) in entries.iter().enumerate() {
++        if entry.as_str() == Some("-") {
++            groups.push(Vec::new());
++            continue;
++        }
++        let text = |name: &str| entry.get(name).and_then(Value::as_str).map(crate::term::drawable);
++        let label = text("label").filter(|label| !label.trim().is_empty());
++        let run = entry
++            .get("run")
++            .and_then(Value::as_array)
++            .and_then(|words| words.iter().map(|word| word.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>())
++            .filter(|run| !run.is_empty());
++        let (Some(label), Some(run)) = (label, run) else {
++            return Err(format!("item {}: wants a \"label\" and a \"run\" list of words", n + 1));
++        };
++        let keys = text("keys").unwrap_or_default();
++        groups.last_mut().expect("one group at least").push(Extra { label, keys, run });
++    }
++    groups.retain(|group| !group.is_empty());
++    Ok(groups)
++}
++
+ /// A line of the menu: an item and what it says, or a rule between groups.
+ #[derive(Clone, PartialEq, Debug)]
+ enum Row {
+@@ -117,12 +176,34 @@ pub struct Menu {
+     rows: Vec<Row>,
+     /// The row Enter chooses: always an item, never a rule.
+     selected: usize,
++    /// The items KB_MENU added, which `Item::Extra` counts in.
++    extras: Vec<Extra>,
++    /// The first row shown, and how many rows fit between the edges, when
++    /// the pane is too short for them all (see `fit`).
++    top: usize,
++    room: usize,
+ }
+ 
+ impl Menu {
++    #[cfg(test)]
+     pub fn new(offer: Offer) -> Menu {
++        Menu::with_extras(offer, Vec::new())
++    }
++
++    /// The menu, with the groups of items KB_MENU adds above kb's own.
++    pub fn with_extras(offer: Offer, added: Vec<Vec<Extra>>) -> Menu {
++        let mut extras = Vec::new();
++        let mut groups: Vec<Vec<Option<Row>>> = Vec::new();
++        for group in added {
++            let mut rows = Vec::new();
++            for extra in group {
++                rows.push(Some(Row::Item(Item::Extra(extras.len()), extra.label.clone())));
++                extras.push(extra);
++            }
++            groups.push(rows);
++        }
+         let item = |item, label: &str| Some(Row::Item(item, label.to_owned()));
+-        let groups = [
++        groups.extend([
+             vec![
+                 item(Item::Find, "Find in page"),
+                 item(Item::CloseWindow, "Close window").filter(|_| offer.windows > 1),
+@@ -140,15 +221,71 @@ impl Menu {
+                 item(Item::Devtools, "Developer tools").filter(|_| offer.devtools),
+             ],
+             vec![item(Item::Shortcuts, "Keyboard shortcuts"), item(Item::Quit, "Quit browser")],
+-        ];
++        ]);
+         let mut rows = Vec::new();
+         for group in groups {
++            let group: Vec<Row> = group.into_iter().flatten().collect();
++            if group.is_empty() {
++                continue;
++            }
+             if !rows.is_empty() {
+                 rows.push(Row::Rule);
+             }
+-            rows.extend(group.into_iter().flatten());
++            rows.extend(group);
++        }
++        Menu { rows, selected: 0, extras, top: 0, room: usize::MAX }
++    }
++
++    /// Fit the menu to a pane `rows` high: it hangs from the row below the
++    /// bar, and its edges take a row each.
++    pub fn fit(&mut self, rows: u16) {
++        self.room = (rows as usize).saturating_sub(3).max(1);
++        self.reveal();
++    }
++
++    /// How many rows are shown.
++    fn shown(&self) -> usize {
++        self.rows.len().min(self.room)
++    }
++
++    /// Scroll as little as shows the selected row.
++    fn reveal(&mut self) {
++        let shown = self.shown();
++        self.top = self.top.min(self.rows.len() - shown);
++        if self.selected < self.top {
++            self.top = self.selected;
++        } else if self.selected >= self.top + shown {
++            self.top = self.selected + 1 - shown;
++        }
++    }
++
++    /// Scroll by `lines`, down where positive, as far as there is more.
++    /// The selection stays on an item that is shown. Returns whether it
++    /// moved.
++    pub fn wheel(&mut self, lines: isize) -> bool {
++        let shown = self.shown();
++        let top = self.top.saturating_add_signed(lines).min(self.rows.len() - shown);
++        if top == self.top {
++            return false;
++        }
++        self.top = top;
++        let range = top..top + shown;
++        if !range.contains(&self.selected) {
++            let item = |at: &usize| self.item(*at).is_some();
++            let at = if self.selected < top { range.clone().find(item) } else { range.clone().rev().find(item) };
++            if let Some(at) = at {
++                self.selected = at;
++            }
++        }
++        true
++    }
++
++    /// What an item that KB_MENU added says and runs.
++    pub fn extra(&self, item: Item) -> Option<&Extra> {
++        match item {
++            Item::Extra(n) => self.extras.get(n),
++            _ => None,
+         }
+-        Menu { rows, selected: 0 }
+     }
+ 
+     /// The items, in order, without the rules.
+@@ -180,6 +317,7 @@ impl Menu {
+                 false => (self.selected + count - 1) % count,
+             };
+             if self.item(self.selected).is_some() {
++                self.reveal();
+                 return;
+             }
+         }
+@@ -218,7 +356,20 @@ impl Menu {
+ 
+     /// What a click at `col`, `row` of the pane does: an item chooses it, a
+     /// rule or the frame does nothing, and anywhere else closes the menu.
+-    pub fn click(&self, rect: Rect, col: usize, row: usize) -> Outcome {
++    pub fn click(&mut self, rect: Rect, col: usize, row: usize) -> Outcome {
++        // ▲ and ▼, on the edges, turn a page.
++        let page = self.shown().saturating_sub(1).max(1) as isize;
++        if inside(rect, col, row) && row == rect.row as usize && self.top > 0 {
++            self.wheel(-page);
++            return Outcome::Stay;
++        }
++        if inside(rect, col, row)
++            && row + 1 == (rect.row + rect.height) as usize
++            && self.top + self.shown() < self.rows.len()
++        {
++            self.wheel(page);
++            return Outcome::Stay;
++        }
+         match self.row_at(rect, col, row).and_then(|at| self.item(at)) {
+             Some(Item::Zoom) => {
+                 // Where in the buttons, which end a column before the
+@@ -242,11 +393,16 @@ impl Menu {
+     /// its keys (`keys` says them for an item, if it has some), the zoom
+     /// row with `zoom`. Returns where it is.
+     pub fn render(&self, out: &mut Vec<u8>, cols: u16, zoom: f64, keys: impl Fn(Item) -> String) -> Rect {
++        // Measured over every row, so that the box keeps its width as it
++        // scrolls.
+         let lines: Vec<Option<(&str, String)>> = self
+             .rows
+             .iter()
+             .map(|row| match row {
+                 Row::Item(Item::Zoom, label) => Some((label.as_str(), zoom_buttons(zoom))),
++                Row::Item(Item::Extra(n), label) => {
++                    Some((label.as_str(), self.extras.get(*n).map(|extra| extra.keys.clone()).unwrap_or_default()))
++                }
+                 Row::Item(item, label) => Some((label.as_str(), keys(*item))),
+                 Row::Rule => None,
+             })
+@@ -257,6 +413,8 @@ impl Menu {
+             .map(|(label, keys)| label.chars().count() + 3 + keys.chars().count())
+             .max()
+             .unwrap_or(0);
++        let shown = self.shown();
++        let lines = &lines[self.top..self.top + shown];
+         let width = (inner as u16 + 4).min(cols);
+         // Its right edge under ⋮, as Chrome's menu hangs from its button.
+         let col = cols.saturating_sub(width) + 1;
+@@ -265,7 +423,18 @@ impl Menu {
+         let colors = ui::palette();
+         let style = colors.box_style.as_str();
+         let rule = "─".repeat(width.saturating_sub(2) as usize);
+-        let mut s = format!("\x1b[{row};{col}H{style}╭{rule}╮");
++        // An edge, with ▲ or ▼ in its middle when there is more that way.
++        let edge = |more: Option<char>| match more {
++            Some(arrow) => {
++                let half = width.saturating_sub(3) as usize / 2;
++                let rest = width.saturating_sub(3) as usize - half;
++                format!("{}{arrow}{}", "─".repeat(half), "─".repeat(rest))
++            }
++            None => rule.clone(),
++        };
++        let more_above = (self.top > 0).then_some('▲');
++        let more_below = (self.top + shown < self.rows.len()).then_some('▼');
++        let mut s = format!("\x1b[{row};{col}H{style}╭{}╮", edge(more_above));
+         for (n, line) in lines.iter().enumerate() {
+             let at = row + 1 + n as u16;
+             let Some((label, keys)) = line else {
+@@ -275,7 +444,7 @@ impl Menu {
+             let pad = text_width.saturating_sub(label.chars().count() + keys.chars().count());
+             let text: String = format!("{label}{:pad$}{keys}", "").chars().take(text_width).collect();
+             let _ = write!(s, "\x1b[{at};{col}H{style}│");
+-            match n == self.selected {
++            match self.top + n == self.selected {
+                 true => {
+                     let _ = write!(s, "{} {text} {style}", colors.box_accent);
+                 }
+@@ -285,7 +454,7 @@ impl Menu {
+             }
+             s.push('│');
+         }
+-        let _ = write!(s, "\x1b[{};{col}H{style}╰{rule}╯\x1b[0m\x1b[?25l", row + 1 + lines.len() as u16);
++        let _ = write!(s, "\x1b[{};{col}H{style}╰{}╯\x1b[0m\x1b[?25l", row + 1 + lines.len() as u16, edge(more_below));
+         out.extend_from_slice(s.as_bytes());
+         Rect { col, row, width, height: lines.len() as u16 + 2 }
+     }
+@@ -294,7 +463,10 @@ impl Menu {
+     /// the box's top and bottom edges.
+     fn row_at(&self, rect: Rect, col: usize, row: usize) -> Option<usize> {
+         let first = rect.row as usize + 1;
+-        (inside(rect, col, row) && row >= first).then(|| row - first).filter(|at| *at < self.rows.len())
++        (inside(rect, col, row) && row >= first)
++            .then(|| row - first)
++            .filter(|at| *at < self.shown())
++            .map(|at| self.top + at)
+     }
+ }
+ 
+@@ -407,7 +579,7 @@ mod tests {
+     #[test]
+     fn it_hangs_below_the_buttons_and_clicks_choose() {
+         let mut out = Vec::new();
+-        let menu = Menu::new(PLAIN);
++        let mut menu = Menu::new(PLAIN);
+         let keys = |item| if item == Item::SelectElement { "Ctrl+Shift+C".to_owned() } else { String::new() };
+         let rect = menu.render(&mut out, 80, 1.1, keys);
+         // Eight items and two rules between edges, right-aligned to the
+@@ -429,7 +601,6 @@ mod tests {
+         assert_eq!(menu.click(rect, col, 13), Outcome::Stay);
+         assert_eq!(menu.click(rect, col, 14), Outcome::Close);
+         assert_eq!(menu.click(rect, 1, 3), Outcome::Close);
+-        let mut menu = menu;
+         assert!(menu.hover(rect, col, 8));
+         assert!(!menu.hover(rect, col, 8));
+         // A rule can't be selected.
+@@ -440,7 +611,7 @@ mod tests {
+     #[test]
+     fn the_zoom_buttons_are_hit_where_they_are_drawn() {
+         let mut out = Vec::new();
+-        let menu = Menu::new(PLAIN);
++        let mut menu = Menu::new(PLAIN);
+         let rect = menu.render(&mut out, 80, 1.25, |_| String::new());
+         let drawn = String::from_utf8(out).unwrap();
+         let row = 4;
+@@ -492,4 +663,84 @@ mod tests {
+         let kitty = rows(Offer { in_kitty: Some(true), ..PLAIN });
+         assert!(kitty.contains(&Row::Item(Item::Kitty, "Exit kitty graphics mode".to_owned())));
+     }
++
++    #[test]
++    fn kb_menu_adds_its_groups_at_the_top() {
++        let groups = extras(
++            r#"[{"label": "New tab", "keys": "Ctrl+T", "run": ["tool", "new"]}, "-",
++                {"label": "Copy\u001b[2J as Markdown", "run": ["tool", "copy", "md"]}]"#,
++        )
++        .unwrap();
++        assert_eq!(groups.len(), 2);
++        // What the terminal would take as an escape is dropped.
++        assert_eq!(groups[1][0].label, "Copy[2J as Markdown");
++        let mut menu = Menu::with_extras(PLAIN, groups);
++        assert_eq!(menu.items()[..3], [Item::Extra(0), Item::Extra(1), Item::Find]);
++        // Its two groups and kb's three: four rules between them.
++        assert_eq!(menu.rows.iter().filter(|row| **row == Row::Rule).count(), 4);
++        assert_eq!(menu.extra(Item::Extra(1)).unwrap().run, ["tool", "copy", "md"]);
++        assert_eq!(menu.extra(Item::Find), None);
++        let mut out = Vec::new();
++        let rect = menu.render(&mut out, 80, 1.0, |_| String::new());
++        let drawn = String::from_utf8(out).unwrap();
++        let first = text_on(&drawn, 3);
++        assert!(first.contains("New tab") && first.contains("Ctrl+T"), "{first:?}");
++        let col = rect.col as usize + 2;
++        assert_eq!(menu.click(rect, col, 3), Outcome::Choose(Item::Extra(0)));
++        assert_eq!(menu.click(rect, col, 4), Outcome::Stay);
++        assert_eq!(menu.click(rect, col, 5), Outcome::Choose(Item::Extra(1)));
++        assert_eq!(menu.click(rect, col, 7), Outcome::Choose(Item::Find));
++    }
++
++    #[test]
++    fn a_kb_menu_file_that_isnt_right_says_why() {
++        assert!(extras("{}").is_err());
++        assert!(extras("not json").is_err());
++        assert!(extras(r#"[{"label": "No command"}]"#).unwrap_err().contains("item 1"));
++        assert!(extras(r#"[{"label": " ", "run": ["x"]}]"#).is_err());
++        assert!(extras(r#"[{"label": "x", "run": []}]"#).is_err());
++        assert!(extras(r#"[{"label": "x", "run": ["a", 1]}]"#).is_err());
++        // Rules at the ends, or two together, make no empty group.
++        assert_eq!(extras(r#"["-", {"label": "x", "run": ["a"]}, "-", "-"]"#).unwrap().len(), 1);
++        assert!(extras("[]").unwrap().is_empty());
++    }
++
++    #[test]
++    fn in_a_short_pane_it_scrolls() {
++        let mut menu = Menu::new(PLAIN);
++        // Eight items and two rules; a pane 8 rows high shows five of them.
++        menu.fit(8);
++        let mut out = Vec::new();
++        let rect = menu.render(&mut out, 80, 1.0, |_| String::new());
++        assert_eq!((rect.row, rect.height), (2, 7));
++        let drawn = String::from_utf8(out).unwrap();
++        assert!(!text_on(&drawn, 2).contains('▲') && text_on(&drawn, 8).contains('▼'), "{drawn:?}");
++        let col = rect.col as usize + 2;
++        // The keys move through it, the rows shown following the selection.
++        for _ in 0..6 {
++            press(&mut menu, KeyCode::Down);
++        }
++        assert_eq!(press(&mut menu, KeyCode::Enter), Outcome::Choose(Item::Shortcuts));
++        let mut out = Vec::new();
++        let rect = menu.render(&mut out, 80, 1.0, |_| String::new());
++        let drawn = String::from_utf8(out).unwrap();
++        assert!(text_on(&drawn, 2).contains('▲'), "{drawn:?}");
++        assert_eq!(menu.click(rect, col, 7), Outcome::Choose(Item::Shortcuts));
++        // ▲ turns a page back, here to the top; the selection stays on what
++        // is shown, the last item.
++        assert_eq!(menu.click(rect, col, 2), Outcome::Stay);
++        assert_eq!(menu.click(rect, col, 3), Outcome::Choose(Item::Find));
++        assert_eq!(press(&mut menu, KeyCode::Enter), Outcome::Choose(Item::Ascii));
++        // The wheel scrolls as far as there is more.
++        assert!(menu.wheel(1));
++        assert!(menu.wheel(10));
++        assert!(!menu.wheel(1));
++        assert_eq!(menu.click(rect, col, 7), Outcome::Choose(Item::Quit));
++        assert!(menu.wheel(-20));
++        assert_eq!(menu.click(rect, col, 3), Outcome::Choose(Item::Find));
++        // A pane tall enough shows it all again.
++        menu.fit(40);
++        assert_eq!(menu.shown(), menu.rows.len());
++        assert_eq!(menu.top, 0);
++    }
+ }
