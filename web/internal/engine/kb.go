@@ -9,6 +9,10 @@ import (
 	"rex-plugins/web/internal/config"
 )
 
+// BundledKB is the kb built together with rex-web, which the Nix flake sets
+// with -X rex-plugins/web/internal/engine.BundledKB=/nix/store/...-kb/bin/kb.
+var BundledKB string
+
 // KB is KittyBrowser (https://github.com/graiz/KittyBrowser): headless
 // Chrome drawn with the Kitty graphics protocol, with an agent control
 // interface, kb ctl.
@@ -23,9 +27,21 @@ func (k *KB) Find() (string, error) {
 	if k.program != "" {
 		return k.program, nil
 	}
-	if k.cfg.Path != "" {
+	// An earlier rex-web named the kb it built in the settings; once that
+	// kb is removed (rex-web uninstall), look elsewhere.
+	if k.cfg.Path != "" && (k.cfg.Path != config.BuiltKB() || isProgram(k.cfg.Path)) {
 		k.program = k.cfg.Path
 		return k.program, nil
+	}
+	// The kb built with this rex-web (Nix), then the one rex-web install
+	// put in place, both with rex-web's patches (the ⋮ menu items).
+	if BundledKB != "" && isProgram(BundledKB) {
+		k.program = BundledKB
+		return BundledKB, nil
+	}
+	if p := config.BuiltKB(); isProgram(p) {
+		k.program = p
+		return p, nil
 	}
 	if p := lookPath("kb"); p != "" {
 		k.program = p

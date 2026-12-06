@@ -23,8 +23,16 @@ func Available() bool {
 }
 
 // Run runs rex with args and returns its standard output.
-func Run(args ...string) ([]byte, error) {
+func Run(args ...string) ([]byte, error) { return RunFor(30*time.Second, args...) }
+
+// RunFor is Run with a time limit of its own, for slow commands such as
+// copying a file to another host.
+func RunFor(limit time.Duration, args ...string) ([]byte, error) {
 	cmd := exec.Command("rex", args...)
+	what := args[0]
+	if what == "-S" && len(args) > 2 {
+		what = args[2] // rex -S HOST COMMAND
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -40,11 +48,11 @@ func Run(args ...string) ([]byte, error) {
 			if msg == "" {
 				msg = err.Error()
 			}
-			return stdout.Bytes(), fmt.Errorf("rex %s: %s", args[0], msg)
+			return stdout.Bytes(), fmt.Errorf("rex %s: %s", what, msg)
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(limit):
 		_ = cmd.Process.Kill()
-		return nil, fmt.Errorf("rex %s: timed out", args[0])
+		return nil, fmt.Errorf("rex %s: timed out", what)
 	}
 	return stdout.Bytes(), nil
 }
@@ -270,6 +278,11 @@ func Open(p Placement, argv []string) (Created, error) {
 	}
 	if len(out.BlockIDs) == 0 {
 		return Created{}, errors.New("rex created no pane")
+	}
+	if p.Where == "tab" {
+		// rex window new labels the tab; the pane in it is labelled too, as
+		// split panes are, so it is found as a web pane.
+		_, _ = Run("block", "rename", out.BlockIDs[0], label)
 	}
 	return Created{BlockID: out.BlockIDs[0], WindowID: out.WindowID}, nil
 }

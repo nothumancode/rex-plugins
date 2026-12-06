@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"rex-plugins/web/internal/config"
@@ -80,7 +81,16 @@ func Choose(cfg config.Scale, v Viewer) (float64, string) {
 		}
 	}
 	if v.Platform == "ios" {
-		return 2, "iPhone and iPad screens are Retina"
+		// iPhones are 3x and iPads 2x, and Rex doesn't say which it is. A
+		// terminal line is 16 to 22 points: 48 pixels or more at 3x, under
+		// that at 2x.
+		if v.CellHeight >= 48 {
+			return 3, fmt.Sprintf("cells %dpx high: an iPhone's 3x screen", v.CellHeight)
+		}
+		if v.CellHeight > 0 {
+			return 2, fmt.Sprintf("cells %dpx high: an iPad's 2x screen", v.CellHeight)
+		}
+		return 3, "an iPhone's 3x screen (cells not known)"
 	}
 	// Cells of a common 11-15pt font are 14 to 24 pixels high on a 1x screen
 	// and twice that on a 2x one.
@@ -93,8 +103,28 @@ func Choose(cfg config.Scale, v Viewer) (float64, string) {
 	return 1, "nothing known about the screen"
 }
 
-// macBackingScale asks AppKit for the main screen's backing scale factor.
+var macScale struct {
+	sync.Mutex
+	value float64
+	at    time.Time
+}
+
+// macBackingScale asks AppKit for the main screen's backing scale factor,
+// at most once a minute.
 func macBackingScale() (float64, error) {
+	macScale.Lock()
+	defer macScale.Unlock()
+	if macScale.value > 0 && time.Since(macScale.at) < time.Minute {
+		return macScale.value, nil
+	}
+	s, err := askMacBackingScale()
+	if err == nil {
+		macScale.value, macScale.at = s, time.Now()
+	}
+	return s, err
+}
+
+func askMacBackingScale() (float64, error) {
 	out, err := exec.Command("osascript", "-l", "JavaScript", "-e",
 		`ObjC.import("AppKit"); $.NSScreen.mainScreen.backingScaleFactor`).Output()
 	if err != nil {

@@ -55,8 +55,12 @@ IndexedDB):
   `--enable-unsafe-extension-debugging` (needed before Chrome 149). The
   extension is forgotten when Chrome exits and installed anew at the next
   load (`onInstalled` reason "install"), but its `chrome.storage` survives.
-  Content scripts run. 1Password opens its welcome page 0.7 to 1.1 s after
-  each load.
+  Content scripts run. 1Password opens its welcome page 0.4 to 2.1 s after
+  a load, and under kb opened it again 4.4 s after the first was closed;
+  once the page had stayed open a while, later loads opened none. A page an
+  extension opens (chrome.tabs.create) is a new target with no `openerId`
+  that starts at the extension's address; a `window.open` window has the
+  opener's id and starts at "" then about:blank.
 - DevTools-assigned ids must fit in 32 bits: a call with id 2^40 got no
   answer. The relay numbers its calls from 2,000,000,000.
 
@@ -75,7 +79,9 @@ flush, while SIGTERM exits without waiting for it.
   linked executable"). Build a static one from source:
   `cargo zigbuild --release --locked --target x86_64-unknown-linux-musl`
   (`rustup target add` the target first; cargo-zigbuild 0.23.4 with zig).
-  `web/scripts/install-host.sh` does this.
+  rex-web's release workflow does this, with rex-web's patch applied
+  (`rex-web build-kb`), and `rex-web install` downloads it; the Nix flake
+  builds it too.
 - No Windows build; under Windows, use WSL.
 
 ## Sources

@@ -73,6 +73,40 @@ func (c *Conn) Close() error {
 
 // Call calls a browser-level method and waits for its result.
 func (c *Conn) Call(method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	return c.CallIn("", method, params, timeout)
+}
+
+// Notify calls a method in a page's session (or the browser's, for "")
+// without waiting: its reply, or error, is dropped.
+func (c *Conn) Notify(session, method string, params any) error {
+	c.mu.Lock()
+	if c.err != nil {
+		c.mu.Unlock()
+		return c.err
+	}
+	id := c.next
+	c.next++
+	c.mu.Unlock()
+	msg, err := message(id, session, method, params)
+	if err != nil {
+		return err
+	}
+	return c.Send(msg)
+}
+
+func message(id uint64, session, method string, params any) ([]byte, error) {
+	if params == nil {
+		params = struct{}{}
+	}
+	m := map[string]any{"id": id, "method": method, "params": params}
+	if session != "" {
+		m["sessionId"] = session
+	}
+	return json.Marshal(m)
+}
+
+// CallIn is Call in a page's session (or the browser's, for "").
+func (c *Conn) CallIn(session, method string, params any, timeout time.Duration) (json.RawMessage, error) {
 	c.mu.Lock()
 	if c.err != nil {
 		c.mu.Unlock()
@@ -84,11 +118,9 @@ func (c *Conn) Call(method string, params any, timeout time.Duration) (json.RawM
 	c.pending[id] = ch
 	c.mu.Unlock()
 
-	if params == nil {
-		params = struct{}{}
-	}
-	msg, err := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
+	msg, err := message(id, session, method, params)
 	if err != nil {
+		c.forget(id)
 		return nil, err
 	}
 	if err := c.Send(msg); err != nil {

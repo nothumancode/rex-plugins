@@ -13,11 +13,11 @@ import (
 
 // Config holds every setting; the zero value of a field means its default.
 type Config struct {
-	// Engine draws the pages: "kb" (KittyBrowser, headless Chrome) or
-	// "ladybird" (Ladybird's --headless=terminal mode).
-	Engine string `json:"engine,omitempty"`
 	// Where a new pane opens: right, left, below, above, tab or float.
 	Where string `json:"where,omitempty"`
+	// WhereUnset is set when the file doesn't say where: rex-web then
+	// opens panes below on a phone.
+	WhereUnset bool `json:"-"`
 	// Size of a new pane, in percent of the space it splits.
 	Size int `json:"size,omitempty"`
 	// Reuse sends pages to the web view already open in the session, as a new
@@ -26,10 +26,39 @@ type Config struct {
 	// Scale is device pixels per CSS pixel.
 	Scale Scale `json:"scale,omitempty"`
 
-	KB       EngineConfig `json:"kb,omitempty"`
-	Ladybird EngineConfig `json:"ladybird,omitempty"`
+	// KB is kb (KittyBrowser), which draws the pages.
+	KB EngineConfig `json:"kb,omitempty"`
 	// Chrome is the browser kb runs, which rex-web starts for it.
 	Chrome ChromeConfig `json:"chrome,omitempty"`
+	// Icon is the icon Rex shows for web panes, by the name a program
+	// reports to it: "browser" (default: Rex's browser icon, a compass),
+	// another program Rex has an icon for, or "none" (Rex's own choice, a
+	// shell's).
+	Icon string `json:"icon,omitempty"`
+	// View is how kb's pages present themselves: "auto" (default: mobile
+	// while an iPhone sizes the pane, desktop otherwise), "desktop" or
+	// "mobile".
+	View string `json:"view,omitempty"`
+}
+
+// IconName is the icon web panes report, or "" for none.
+func (c Config) IconName() string {
+	switch c.Icon {
+	case "":
+		return "browser"
+	case "none":
+		return ""
+	}
+	return c.Icon
+}
+
+// ViewMode is "auto", "desktop" or "mobile".
+func (c Config) ViewMode() string {
+	switch c.View {
+	case "desktop", "mobile":
+		return c.View
+	}
+	return "auto"
 }
 
 // ChromeConfig says how kb's browser is run.
@@ -59,7 +88,7 @@ type Scale struct {
 	Default   float64            `json:"default,omitempty"`
 }
 
-// EngineConfig names an engine's program and extra arguments.
+// EngineConfig names kb's program and extra arguments.
 type EngineConfig struct {
 	Path string   `json:"path,omitempty"`
 	Args []string `json:"args,omitempty"`
@@ -86,8 +115,32 @@ func StateDir() string {
 	return filepath.Join(home, ".local", "state", "rex-web")
 }
 
-// Load reads the configuration, applying environment overrides:
-// REX_WEB_ENGINE and REX_WEB_SCALE.
+// DataDir holds what rex-web installs for itself, such as the kb that
+// rex-web install builds.
+func DataDir() string {
+	if x := os.Getenv("XDG_DATA_HOME"); x != "" {
+		return filepath.Join(x, "rex-web")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local", "share", "rex-web")
+}
+
+// CacheDir holds what rex-web install downloads and builds: KittyBrowser's
+// source and its build files.
+func CacheDir() string {
+	if x := os.Getenv("XDG_CACHE_HOME"); x != "" {
+		return filepath.Join(x, "rex-web")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".cache", "rex-web")
+}
+
+// BuiltKB is where rex-web install puts the kb it builds with rex-web's
+// patches. rex-web prefers it to a kb on PATH.
+func BuiltKB() string { return filepath.Join(DataDir(), "kb", "kb") }
+
+// Load reads the configuration, applying the environment's override:
+// REX_WEB_SCALE.
 func Load() (Config, error) {
 	var c Config
 	b, err := os.ReadFile(Path())
@@ -99,19 +152,13 @@ func Load() (Config, error) {
 			return c, errors.New(Path() + ": " + err.Error())
 		}
 	}
-	if v := os.Getenv("REX_WEB_ENGINE"); v != "" {
-		c.Engine = v
-	}
 	if v := os.Getenv("REX_WEB_SCALE"); v != "" {
 		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
 			c.Scale = Scale{Default: f}
 		}
 	}
-	if c.Engine == "" {
-		c.Engine = "kb"
-	}
 	if c.Where == "" {
-		c.Where = "right"
+		c.Where, c.WhereUnset = "right", true
 	}
 	if c.Size == 0 {
 		c.Size = 50

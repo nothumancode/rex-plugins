@@ -29,7 +29,7 @@ usage:
 kb's web views have no toolbar: an extension's toolbar page opens as a page of
 its own. An extension that opens a page when installed (1Password: welcome and
 sign-in) shows it in the first web view that loads it, and not again; --setup
-brings it back. Extensions work in kb only (Ladybird has none). Each keeps its
+brings it back. Each keeps its
 data in the web view's profile, so sign in to a password manager once in each:
 a second web view open at the same time runs on a profile of its own.
 `

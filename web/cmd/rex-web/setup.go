@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	"rex-plugins/web/internal/browser"
 	"rex-plugins/web/internal/config"
 	"rex-plugins/web/internal/engine"
+	"rex-plugins/web/internal/release"
 	"rex-plugins/web/internal/rex"
 	"rex-plugins/web/internal/scale"
 )
@@ -83,6 +85,9 @@ func runSetup(args []string) int {
 			noSkill = true
 		case "--no-lua":
 			noLua = true
+		case "-h", "--help", "help":
+			fmt.Println("usage: rex-web setup [--browser] [--no-skill] [--no-lua] [--print-lua]")
+			return 0
 		default:
 			return fail("usage: rex-web setup [--browser] [--no-skill] [--no-lua] [--print-lua]")
 		}
@@ -98,7 +103,7 @@ func runSetup(args []string) int {
 	}
 	if !noSkill {
 		for _, dir := range skillDirs() {
-			if err := writeFile(filepath.Join(dir, "SKILL.md"), web.Skill, 0o644); err != nil {
+			if err := installSkill(dir); err != nil {
 				return fail("%v", err)
 			}
 			fmt.Printf("ok    agent skill: %s\n", filepath.Join(dir, "SKILL.md"))
@@ -254,6 +259,57 @@ fi
 
 // writeFile replaces a file's content atomically. A symlink is followed, so
 // a configuration file kept in a dotfiles repository stays linked.
+// installSkill writes the agent skill's files into dir, and removes
+// reference files an earlier rex-web wrote there that this one doesn't have.
+// Other files in dir are left alone.
+func installSkill(dir string) error {
+	shipped := map[string]bool{}
+	err := fs.WalkDir(web.Skill, web.SkillDir, func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := web.Skill.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(web.SkillDir, filepath.FromSlash(name))
+		shipped[rel] = true
+		return writeFile(filepath.Join(dir, rel), string(b), 0o644)
+	})
+	if err != nil {
+		return err
+	}
+	old, _ := filepath.Glob(filepath.Join(dir, "references", "*.md"))
+	for _, path := range old {
+		if rel, _ := filepath.Rel(dir, path); !shipped[rel] {
+			_ = os.Remove(path)
+		}
+	}
+	return nil
+}
+
+// skillState says whether dir holds this rex-web's skill: "current", "old"
+// (another version, or files missing) or "missing".
+func skillState(dir string) string {
+	if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil {
+		return "missing"
+	}
+	state := "current"
+	_ = fs.WalkDir(web.Skill, web.SkillDir, func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		want, _ := web.Skill.ReadFile(name)
+		rel, _ := filepath.Rel(web.SkillDir, filepath.FromSlash(name))
+		if have, err := os.ReadFile(filepath.Join(dir, rel)); err != nil || string(have) != string(want) {
+			state = "old"
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return state
+}
+
 func writeFile(path, content string, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -278,7 +334,7 @@ func runDoctor(args []string) int {
 	bad := func(what, detail string) { problems++; fmt.Printf("fix   %-10s %s\n", what, detail) }
 	note := func(what, detail string) { fmt.Printf("note  %-10s %s\n", what, detail) }
 
-	fmt.Printf("rex-web %s on %s/%s\n\n", version, runtime.GOOS, runtime.GOARCH)
+	fmt.Printf("%s on %s/%s\n\n", versionLine(), runtime.GOOS, runtime.GOARCH)
 	if rex.Available() {
 		var who struct {
 			RexVersion  string `json:"rex_version"`
@@ -295,40 +351,32 @@ func runDoctor(args []string) int {
 		note("rex", "not in a Rex terminal: rex-web shows pages in the terminal it runs in")
 	}
 
-	for _, e := range engine.All(cfg) {
-		p, err := e.Find()
-		mark := ""
-		if e.Name() == cfg.Engine {
-			mark = " (the engine in use)"
-		}
-		if err != nil {
-			if e.Name() == cfg.Engine {
-				bad(e.Name(), err.Error())
-			} else {
-				note(e.Name(), err.Error())
-			}
-			continue
-		}
-		ok(e.Name(), p+mark)
-		if e.Name() == "kb" {
-			out, _ := exec.Command(p, "doctor").CombinedOutput()
-			for _, line := range strings.Split(string(out), "\n") {
-				line = strings.TrimSpace(line)
-				for _, key := range []string{"graphics:", "browser:"} {
-					if i := strings.Index(line, key); i >= 0 {
-						detail := strings.TrimSpace(line[i+len(key):])
-						if strings.HasPrefix(line, "ok") {
-							ok("  "+strings.TrimSuffix(key, ":"), detail)
-						} else if strings.Contains(detail, "not asked") {
-							note("  "+strings.TrimSuffix(key, ":"), "kb asks the terminal itself when it starts (kb doctor in a pane checks it)")
-						} else {
-							bad("  "+strings.TrimSuffix(key, ":"), detail+chromeHint(key))
-						}
+	if p, err := engine.New(cfg).Find(); err != nil {
+		bad("kb", err.Error())
+	} else {
+		ok("kb", p)
+		out, _ := exec.Command(p, "doctor").CombinedOutput()
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			for _, key := range []string{"graphics:", "browser:"} {
+				if i := strings.Index(line, key); i >= 0 {
+					detail := strings.TrimSpace(line[i+len(key):])
+					if strings.HasPrefix(line, "ok") {
+						ok("  "+strings.TrimSuffix(key, ":"), detail)
+					} else if strings.Contains(detail, "not asked") {
+						note("  "+strings.TrimSuffix(key, ":"), "kb asks the terminal itself when it starts (kb doctor in a pane checks it)")
+					} else {
+						bad("  "+strings.TrimSuffix(key, ":"), detail+chromeHint(key))
 					}
 				}
 			}
-			doctorRelay(cfg, ok, note)
 		}
+		if kbHasMenu(p) {
+			ok("  menu", "rex-web's items in the web view's ⋮ menu (this kb has rex-web's patches)")
+		} else {
+			note("  menu", "this kb's ⋮ menu lacks rex-web's items (New tab, Copy page…): rex-web install puts in rex-web's own kb, which has them")
+		}
+		doctorRelay(cfg, ok, note)
 	}
 
 	if block := os.Getenv("REX_BLOCK"); block != "" && rex.Available() {
@@ -350,9 +398,12 @@ func runDoctor(args []string) int {
 		note("actions", "not set up: rex-web setup adds Web: Open… and Shift+Cmd+O")
 	}
 	for _, dir := range skillDirs() {
-		if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err == nil {
+		switch skillState(dir) {
+		case "current":
 			ok("skill", filepath.Join(dir, "SKILL.md"))
-		} else {
+		case "old":
+			note("skill", "older than this rex-web in "+dir+": rex-web setup updates it")
+		default:
 			note("skill", "not installed in "+dir+": rex-web setup installs it")
 		}
 	}
@@ -395,13 +446,20 @@ func isWSL() bool {
 	return strings.Contains(strings.ToLower(string(b)), "microsoft")
 }
 
-// runInstall installs kb on this machine: with Homebrew on a Mac that has
-// it, otherwise from kb's GitHub release, checked against its SHA-256.
-func runInstall(args []string) int {
-	kb := &engine.KB{}
-	if p, err := kb.Find(); err == nil {
-		fmt.Printf("ok    kb is installed: %s\n", p)
-		return runDoctor(nil)
+// kbHasMenu reports whether the kb at path reads its ⋮ menu items from
+// KB_MENU, as kb-patches/menu-items.patch makes it.
+func kbHasMenu(path string) bool {
+	b, err := os.ReadFile(path)
+	return err == nil && bytes.Contains(b, []byte("KB_MENU"))
+}
+
+// installUpstreamKB makes sure this machine has a kb, installing
+// KittyBrowser's own if rex-web finds none: with Homebrew on a Mac that has
+// it, otherwise kb's GitHub release, checked against its SHA-256.
+func installUpstreamKB() (string, error) {
+	cfg, _ := config.Load()
+	if p, err := engine.New(cfg).Find(); err == nil {
+		return p, nil
 	}
 	if runtime.GOOS == "darwin" {
 		if brew, err := exec.LookPath("brew"); err == nil {
@@ -409,20 +467,22 @@ func runInstall(args []string) int {
 			cmd := exec.Command(brew, "install", "graiz/tap/kittybrowser")
 			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 			if err := cmd.Run(); err == nil {
-				return runDoctor(nil)
+				if p := engine.LookPath("kb"); p != "" {
+					return p, nil
+				}
 			}
 			fmt.Println("Homebrew failed; trying the GitHub release instead.")
 		}
 	}
 	triple, err := kbTriple()
 	if err != nil {
-		return fail("%v", err)
+		return "", err
 	}
 	home, _ := os.UserHomeDir()
 	dest := filepath.Join(home, ".local", "bin", "kb")
 	fmt.Printf("Downloading kb for %s from github.com/graiz/KittyBrowser…\n", triple)
 	if err := downloadKB(triple, dest); err != nil {
-		return fail("%v", err)
+		return "", err
 	}
 	if out, err := exec.Command(dest, "--help").CombinedOutput(); err != nil {
 		os.Remove(dest)
@@ -430,16 +490,14 @@ func runInstall(args []string) int {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return fail("the released kb doesn't run here (%s).\n"+
-			"This machine probably lacks a standard glibc loader (NixOS, Alpine). A static kb runs anywhere:\n"+
-			"from a machine with the rex-plugins repository, Go and Rust, run web/scripts/install-host.sh HOST,\n"+
-			"which builds one and copies it here", msg)
+		return "", fmt.Errorf("KittyBrowser's kb doesn't run here (%s).\n"+
+			"This machine probably lacks a standard glibc loader (NixOS, Alpine). rex-web's own kb is static and\n"+
+			"runs anywhere: rex-web install, without --upstream-kb, gets it from rex-web's release (%s)", msg, release.Page)
 	}
-	fmt.Printf("ok    installed %s\n", dest)
 	if !strings.Contains(":"+os.Getenv("PATH")+":", ":"+filepath.Dir(dest)+":") {
 		fmt.Printf("note  %s isn't on PATH; rex-web finds kb there anyway\n", filepath.Dir(dest))
 	}
-	return runDoctor(nil)
+	return dest, nil
 }
 
 func kbTriple() (string, error) {

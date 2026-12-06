@@ -11,10 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	web "rex-plugins/web"
 	"rex-plugins/web/internal/browser"
 	"rex-plugins/web/internal/config"
 	"rex-plugins/web/internal/engine"
@@ -23,7 +25,24 @@ import (
 	"rex-plugins/web/internal/target"
 )
 
-const version = "0.1.0"
+// version is rex-web's version, from web/VERSION.
+var version = strings.TrimSpace(web.Version)
+
+// build says how this rex-web was built: "release" by the release workflow,
+// "nix" by the Nix flake (both with -X main.build=...), "" from source. A
+// build from source may differ from the release of its version.
+var build string
+
+// versionLine is what rex-web version prints.
+func versionLine() string {
+	switch build {
+	case "release":
+		return "rex-web " + version
+	case "nix":
+		return "rex-web " + version + " (Nix)"
+	}
+	return "rex-web " + version + " (built from source)"
+}
 
 const usage = `rex-web: open web pages and HTML inside Rex panes
 
@@ -31,13 +50,19 @@ usage:
   rex-web [open] [options] [TARGET]   show TARGET in a web pane beside this one
   rex-web view [options] [TARGET]     run the browser in this terminal (what web panes run)
   rex-web ls [--json]                 the web views in this Rex session
-  rex-web ctl [-b PANE] COMMAND...    drive the session's web view (kb ctl for kb; open,
-                                      back, forward, reload or quit for Ladybird)
+  rex-web ctl [-b PANE] COMMAND...    drive the session's web view (kb ctl)
+  rex-web capture [--md|--html|--png] the page for an agent: Markdown (default), one HTML
+                                      file with its CSS, or a screenshot (rex-web capture help)
+  rex-web copy [--md|--html|--png]    put the page on the clipboard
+  rex-web tab [ls|new|close|next|prev|N]  the web view's browser tabs
+  rex-web mode [auto|mobile|desktop]  show pages as a phone or a computer gets them
   rex-web browser URL...              open URLs from other programs ($BROWSER=rex-web-browser)
   rex-web ext [ls|add|update|rm|open] browser extensions, such as 1password (rex-web ext help)
   rex-web doctor                      check this machine and terminal, and say what to fix
   rex-web setup [--browser]           add the Rex actions and keys, and the agent skill
-  rex-web install                     install the kb engine on this machine
+  rex-web install [HOST]              install or update rex-web, kb, the Rex actions and the
+                                      agent skill, here or on a Rex host (rex-web install --help)
+  rex-web uninstall [--all]           remove what rex-web installed (rex-web uninstall --help)
   rex-web version
 
 TARGET is a URL, an address such as example.com or localhost:3000, a file or
@@ -49,14 +74,17 @@ open options:
   --size N          percent of the space a new pane takes (default 50)
   --focus           move the focus to the page (default: leave it where it is)
   --new             open a new pane even if the session has a web view
+  --reuse focused   show TARGET in a web view only if --anchor is one; else
+                    open a new pane (as Web: Open does). Default: session,
+                    the session's web view wherever it is
+  --client ID       the Rex client asking: on a phone a new pane goes below
   --replace         show TARGET in the web view's current window instead of a new one
-  --engine kb|ladybird
   --no-watch        don't reload a local page when its files change
   --anchor BLOCK    the pane to open beside (default: this one)
-  --json            print the pane and engine id as JSON
+  --json            print the pane and kb's id as JSON
 
-Settings: ~/.config/rex-web/config.json (see README). REX_WEB_ENGINE and
-REX_WEB_SCALE override the engine and scale.
+Settings: ~/.config/rex-web/config.json (see README). REX_WEB_SCALE overrides
+the scale.
 `
 
 // route picks the command for a command line. Run as rex-web-browser (the
@@ -65,7 +93,7 @@ REX_WEB_SCALE override the engine and scale.
 func route(argv0 string, args []string) (string, []string) {
 	if len(args) > 0 {
 		switch args[0] {
-		case "open", "view", "ls", "list", "ctl", "browser", "ext", "doctor", "setup", "install", "watch", "version", "help", "-h", "--help":
+		case "open", "view", "ls", "list", "ctl", "capture", "copy", "tab", "mode", "browser", "ext", "doctor", "setup", "install", "uninstall", "build-kb", "watch", "version", "help", "-h", "--help":
 			return args[0], args[1:]
 		}
 	}
@@ -103,6 +131,14 @@ func main() {
 		code = runList(args)
 	case "ctl":
 		code = runCtl(args)
+	case "capture":
+		code = runCapture(args)
+	case "copy":
+		code = runCopy(args)
+	case "tab":
+		code = runTab(args)
+	case "mode":
+		code = runMode(args)
 	case "browser":
 		code = runBrowser(args)
 	case "ext":
@@ -113,16 +149,29 @@ func main() {
 		code = runSetup(args)
 	case "install":
 		code = runInstall(args)
+	case "uninstall":
+		code = runUninstall(args)
+	case "build-kb":
+		code = runBuildKB(args)
 	case "watch":
 		code = runWatch(args)
 	case "chrome":
 		code = runChrome(args)
 	case "version":
-		fmt.Println("rex-web " + version)
+		fmt.Println(versionLine())
 	default:
 		fmt.Print(usage)
 	}
 	os.Exit(code)
+}
+
+func printJSON(v any) int {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return fail("%v", err)
+	}
+	fmt.Println(string(b))
+	return 0
 }
 
 func fail(format string, a ...any) int {
@@ -132,11 +181,13 @@ func fail(format string, a ...any) int {
 
 // openOptions are the flags of open and browser.
 type openOptions struct {
-	where, anchor, engine string
-	size                  int
-	focus, newPane        bool
-	replace, noWatch      bool
-	json                  bool
+	where, anchor, reuse string
+	client               string
+	size                 int
+	focus, newPane       bool
+	replace, noWatch     bool
+	json                 bool
+	whereGiven           bool
 }
 
 func parseOpen(name string, args []string, cfg config.Config) (openOptions, []string, error) {
@@ -148,12 +199,18 @@ func parseOpen(name string, args []string, cfg config.Config) (openOptions, []st
 	fs.BoolVar(&o.focus, "focus", false, "")
 	fs.BoolVar(&o.newPane, "new", false, "")
 	fs.BoolVar(&o.replace, "replace", false, "")
-	fs.StringVar(&o.engine, "engine", cfg.Engine, "")
+	fs.Func("engine", "", engine.CheckName) // from when there was a choice
 	fs.BoolVar(&o.noWatch, "no-watch", false, "")
 	fs.StringVar(&o.anchor, "anchor", "", "")
+	fs.StringVar(&o.reuse, "reuse", reuseSession, "")
+	fs.StringVar(&o.client, "client", "", "")
 	fs.BoolVar(&o.json, "json", false, "")
 	if err := fs.Parse(interleave(args)); err != nil {
 		return o, nil, err
+	}
+	fs.Visit(func(f *flag.Flag) { o.whereGiven = o.whereGiven || f.Name == "where" })
+	if o.reuse != reuseSession && o.reuse != reuseFocused {
+		return o, nil, fmt.Errorf("--reuse %q: use session or focused", o.reuse)
 	}
 	switch o.where {
 	case "right", "left", "below", "above", "tab", "float", "here":
@@ -178,7 +235,8 @@ func interleave(args []string) []string {
 			name := strings.TrimLeft(a, "-")
 			if !strings.Contains(name, "=") {
 				switch name {
-				case "where", "size", "engine", "anchor", "scale", "pane", "url", "b":
+				case "where", "size", "engine", "anchor", "scale", "pane", "url", "b",
+					"client", "selector", "o", "out", "reuse":
 					if i+1 < len(args) {
 						flags = append(flags, args[i+1])
 						i++
@@ -223,19 +281,20 @@ func open(cfg config.Config, o openOptions, input string) int {
 		if !inRex && o.where != "here" {
 			fmt.Fprintln(os.Stderr, "rex-web: not in a Rex terminal, so showing the page here")
 		}
-		viewArgs := []string{"--engine", o.engine}
+		var viewArgs []string
 		if o.noWatch {
 			viewArgs = append(viewArgs, "--no-watch")
 		}
 		return view(cfg, viewArgs, t)
 	}
-	eng, err := engine.New(o.engine, cfg)
-	if err != nil {
-		return fail("%v", err)
-	}
+	eng := engine.New(cfg)
 
 	if cfg.ReuseEnabled() && !o.newPane {
-		if inst, ok := findInstance(eng, o.anchor); ok {
+		find := findInstance
+		if o.reuse == reuseFocused {
+			find = instanceIn
+		}
+		if inst, ok := find(eng, o.anchor); ok {
 			if err := eng.Open(inst, t.URL, !o.replace); err != nil {
 				return fail("showing %s in the web view in %s: %v", t.URL, inst.Pane, err)
 			}
@@ -243,7 +302,7 @@ func open(cfg config.Config, o openOptions, input string) int {
 				_ = rex.Focus(inst.Pane)
 			}
 			if t.File != "" && !o.noWatch {
-				startWatcher(eng.Name(), inst.Pane, t)
+				startWatcher(inst.Pane, t)
 			}
 			return report(o, openResult{Engine: eng.Name(), ID: inst.ID, Pane: inst.Pane, URL: t.URL, File: t.File, Reused: true})
 		}
@@ -257,7 +316,12 @@ func open(cfg config.Config, o openOptions, input string) int {
 		// program calling back: opening another pane would never end.
 		return fail("not opening a web pane from inside one (%s)", os.Getenv("REX_BLOCK"))
 	}
-	argv := []string{selfPath(), "view", "--engine", eng.Name()}
+	if !o.whereGiven && cfg.WhereUnset && o.client != "" && clientPlatform(o.client, o.anchor) == "ios" {
+		// Side by side halves a phone held upright; one above the other
+		// leaves both panes its width.
+		o.where = "below"
+	}
+	argv := []string{selfPath(), "view"}
 	if o.noWatch {
 		argv = append(argv, "--no-watch")
 	}
@@ -270,12 +334,8 @@ func open(cfg config.Config, o openOptions, input string) int {
 		return fail("%v", err)
 	}
 	res := openResult{Engine: eng.Name(), Pane: created.BlockID, URL: t.URL, File: t.File}
-	if kb, ok := eng.(*engine.KB); ok {
-		if inst, ok := kb.WaitForPane(created.BlockID, 60, func() { time.Sleep(200 * time.Millisecond) }); ok {
-			res.ID = inst.ID
-		}
-	} else {
-		res.ID = created.BlockID
+	if inst, ok := eng.WaitForPane(created.BlockID, 60, func() { time.Sleep(200 * time.Millisecond) }); ok {
+		res.ID = inst.ID
 	}
 	return report(o, res)
 }
@@ -341,9 +401,52 @@ func sessionPanes(anchor string) (map[string]bool, map[string]string, error) {
 	return panes, windows, nil
 }
 
+// What --reuse takes: a page opens in the session's web view (what agents
+// want, so their pages gather in one pane), or only in the one you are in
+// (what Web: Open does: elsewhere it opens a pane beside you).
+const (
+	reuseSession = "session"
+	reuseFocused = "focused"
+)
+
+// instanceIn returns the web view of eng drawn in anchor, if it is one.
+func instanceIn(eng *engine.KB, anchor string) (engine.Instance, bool) {
+	if anchor == "" {
+		anchor = os.Getenv("REX_BLOCK")
+	}
+	if anchor == "" {
+		return engine.Instance{}, false
+	}
+	list, _ := eng.List(map[string]bool{anchor: true})
+	for _, inst := range list {
+		if inst.Pane == anchor {
+			return inst, true
+		}
+	}
+	return engine.Instance{}, false
+}
+
+// clientPlatform is the platform of a Rex client, by id (or its end) or
+// label, or "".
+func clientPlatform(client, anchor string) string {
+	clients, err := rex.Clients(anchor)
+	if err != nil {
+		return ""
+	}
+	for _, c := range clients {
+		if c.Info == nil {
+			continue
+		}
+		if c.ClientID == client || strings.HasSuffix(c.ClientID, client) || c.Info.Label == client {
+			return c.Info.Platform
+		}
+	}
+	return ""
+}
+
 // findInstance returns the web view of eng in anchor's session, preferring
 // one in anchor's window.
-func findInstance(eng engine.Engine, anchor string) (engine.Instance, bool) {
+func findInstance(eng *engine.KB, anchor string) (engine.Instance, bool) {
 	if anchor == "" {
 		anchor = os.Getenv("REX_BLOCK")
 	}
@@ -377,7 +480,7 @@ func runView(args []string) int {
 	}
 	fs := flag.NewFlagSet("view", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.String("engine", cfg.Engine, "")
+	fs.Func("engine", "", engine.CheckName) // panes opened when there was a choice pass it
 	fs.Float64("scale", 0, "")
 	fs.Bool("no-watch", false, "")
 	if err := fs.Parse(interleave(args)); err != nil {
@@ -390,20 +493,18 @@ func runView(args []string) int {
 	return view(cfg, args, t)
 }
 
-// view runs the engine in this terminal. With a local page to watch it stays
-// as the engine's parent to reload the page; otherwise it becomes the engine.
+// view runs kb in this terminal. In a Rex pane it stays as kb's parent, to
+// start it again for another device or reload a local page; otherwise it
+// becomes kb.
 func view(cfg config.Config, args []string, t target.Target) int {
 	fs := flag.NewFlagSet("view", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	engineName := fs.String("engine", cfg.Engine, "")
+	fs.Func("engine", "", engine.CheckName)
 	scaleFlag := fs.Float64("scale", 0, "")
 	noWatch := fs.Bool("no-watch", false, "")
 	_ = fs.Parse(interleave(args))
 
-	eng, err := engine.New(*engineName, cfg)
-	if err != nil {
-		return fail("%v", err)
-	}
+	eng := engine.New(cfg)
 	program, err := eng.Find()
 	if err != nil {
 		return fail("%v", err)
@@ -418,13 +519,36 @@ func view(cfg config.Config, args []string, t target.Target) int {
 		}
 	}
 	argv := eng.ViewArgv(program, t.URL, s)
-	if eng.Name() == "kb" && cfg.Chrome.RelayEnabled() {
+	if cfg.Chrome.RelayEnabled() {
 		useRelay(cfg)
+		// The relay says which scale the device sizing the pane needs, so
+		// kb can follow the pane from the Mac to the iPhone.
+		if os.Getenv("REX_BLOCK") != "" && rex.Available() {
+			return superviseKB(eng, program, cfg, t, s, *scaleFlag > 0, !*noWatch)
+		}
 	}
+	showIcon(cfg.IconName())
 	if t.File == "" || *noWatch || os.Getenv("REX_BLOCK") == "" {
 		return execProgram(argv)
 	}
 	return runAndWatch(eng, argv, t)
+}
+
+// iconName is what Rex accepts as a program's name (OSC 7501's app).
+var iconName = regexp.MustCompile(`^[A-Za-z0-9_.+-]{1,32}$`)
+
+// showIcon tells Rex, before the browser starts drawing, which program this
+// pane runs, so its tab shows that program's icon: "browser" is Rex's
+// browser icon, a compass. It is a status report (OSC 7501) of "idle",
+// which Rex keeps while the pane's program runs.
+func showIcon(name string) {
+	if name == "" || !iconName.MatchString(name) {
+		return
+	}
+	if st, err := os.Stdout.Stat(); err != nil || st.Mode()&os.ModeCharDevice == 0 {
+		return
+	}
+	fmt.Printf("\x1b]7501;state=idle:app=%s\x1b\\", name)
 }
 
 func runList(args []string) int {
@@ -440,11 +564,7 @@ func runList(args []string) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	var all []engine.Instance
-	for _, e := range engine.All(cfg) {
-		list, _ := e.List(panes)
-		all = append(all, list...)
-	}
+	all, _ := engine.New(cfg).List(panes)
 	if asJSON {
 		if all == nil {
 			all = []engine.Instance{}
@@ -478,59 +598,29 @@ func runCtl(args []string) int {
 	if !rex.Available() {
 		return fail("not in a Rex terminal")
 	}
-	panes, _, err := sessionPanes("")
+	if pane == "" {
+		// The web view capture, tab and mode would choose: the one in this
+		// Rex tab, else the session's first. An agent that clicks then reads
+		// must get the same page both times.
+		program, inst, err := findKB("")
+		if err != nil {
+			return fail("%v", err)
+		}
+		return execProgram(append([]string{program, "ctl", "-i", inst.ID}, args...))
+	}
+	// A pane named outright must be a web view: no other is used in its
+	// place, so an agent never drives a page it didn't mean to.
+	panes := map[string]bool{pane: true}
+	kb := engine.New(cfg)
+	list, _ := kb.List(panes)
+	if len(list) == 0 {
+		return fail("%s isn't a web view: rex-web ls lists them", pane)
+	}
+	program, err := kb.Find()
 	if err != nil {
 		return fail("%v", err)
 	}
-	if pane != "" {
-		panes = map[string]bool{pane: true}
-	}
-	for _, e := range engine.All(cfg) {
-		list, _ := e.List(panes)
-		if len(list) == 0 {
-			continue
-		}
-		inst := list[0]
-		if len(list) > 1 {
-			sort.Slice(list, func(i, j int) bool { return engine.Number(list[i].ID) < engine.Number(list[j].ID) })
-			inst = list[0]
-		}
-		switch e.Name() {
-		case "kb":
-			program, _ := e.Find()
-			return execProgram(append([]string{program, "ctl", "-i", inst.ID}, args...))
-		case "ladybird":
-			return ladybirdCtl(e, inst, args)
-		}
-	}
-	return fail("no web view in this session: open one with rex-web URL")
-}
-
-func ladybirdCtl(e engine.Engine, inst engine.Instance, args []string) int {
-	switch args[0] {
-	case "open":
-		if len(args) < 2 {
-			return fail("usage: rex-web ctl open URL")
-		}
-		t, err := target.Resolve(strings.Join(args[1:], " "), os.Stdin, config.StateDir())
-		if err != nil {
-			return fail("%v", err)
-		}
-		err = e.Open(inst, t.URL, false)
-		return errCode(err)
-	case "reload":
-		return errCode(e.Reload(inst))
-	case "back", "forward", "quit":
-		return errCode(rex.Write(inst.Pane, "\x1b_ladybird;"+args[0]+";\x1b\\"))
-	case "status":
-		u, err := e.CurrentURL(inst)
-		if err != nil {
-			return fail("%v", err)
-		}
-		fmt.Printf("url: %s\npane: %s\nengine: ladybird\n", u, inst.Pane)
-		return 0
-	}
-	return fail("Ladybird takes open, back, forward, reload, quit and status; kb (the default engine) has many more")
+	return execProgram(append([]string{program, "ctl", "-i", list[0].ID}, args...))
 }
 
 func errCode(err error) int {
@@ -567,7 +657,7 @@ func runBrowser(args []string) int {
 	}
 	code := 0
 	for _, u := range urls {
-		o := openOptions{where: cfg.Where, size: cfg.Size, focus: true, engine: cfg.Engine}
+		o := openOptions{where: cfg.Where, size: cfg.Size, focus: true}
 		if c := open(cfg, o, u); c != 0 {
 			code = c
 		}
@@ -618,6 +708,22 @@ func runChrome(args []string) int {
 			return fail("%v", err)
 		}
 	}
+	pane := os.Getenv("REX_BLOCK") // kb's pane, whose environment kb passes on
+	var viewer browser.Viewer
+	if pane != "" && rex.Available() {
+		viewer = func() (browser.Who, bool) {
+			v := scale.Find(pane, 0)
+			if v.Platform == "" {
+				return browser.Who{}, false
+			}
+			now := cfg
+			if c, err := config.Load(); err == nil {
+				now = c // a scale set since kb started applies
+			}
+			s, _ := scale.Choose(now.Scale, v)
+			return browser.Who{Platform: v.Platform, Label: v.Label, Scale: s}, true
+		}
+	}
 	return browser.Run(browser.Options{Real: real, StateDir: config.StateDir(), Share: cfg.Chrome.ShareEnabled(),
-		Extensions: extDir()}, args)
+		Extensions: extDir(), Pane: pane, View: cfg.ViewMode(), Viewer: viewer}, args)
 }

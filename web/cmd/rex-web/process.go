@@ -30,7 +30,7 @@ func execProgram(argv []string) int {
 
 // runAndWatch runs the browser as a child, sharing the terminal, and reloads
 // the page when its files change, for as long as the page is the one shown.
-func runAndWatch(eng engine.Engine, argv []string, t target.Target) int {
+func runAndWatch(eng *engine.KB, argv []string, t target.Target) int {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	// The terminal's signals reach both processes; the browser decides.
@@ -63,7 +63,7 @@ func runAndWatch(eng engine.Engine, argv []string, t target.Target) int {
 
 // watchPage reloads the view in pane whenever the page's files change while
 // it shows the page.
-func watchPage(eng engine.Engine, pane string, t target.Target, stop <-chan struct{}) {
+func watchPage(eng *engine.KB, pane string, t target.Target, stop <-chan struct{}) {
 	w := watch.ForPage(t.File)
 	var inst engine.Instance
 	w.Run(stop, func() bool {
@@ -101,8 +101,8 @@ func sameURL(a, b string) bool {
 
 // startWatcher starts a watcher that outlives this command, for a page shown
 // in a web view that was already open.
-func startWatcher(engineName, pane string, t target.Target) {
-	cmd := exec.Command(selfPath(), "watch", "--engine", engineName, "--pane", pane, "--url", t.URL, t.File)
+func startWatcher(pane string, t target.Target) {
+	cmd := exec.Command(selfPath(), "watch", "--pane", pane, "--url", t.URL, t.File)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
 	detach(cmd)
 	if cmd.Start() == nil {
@@ -119,16 +119,13 @@ func runWatch(args []string) int {
 	}
 	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	engineName := fs.String("engine", cfg.Engine, "")
+	fs.Func("engine", "", engine.CheckName) // watchers started when there was a choice
 	pane := fs.String("pane", "", "")
 	u := fs.String("url", "", "")
 	if err := fs.Parse(interleave(args)); err != nil || fs.NArg() != 1 || *pane == "" {
 		return fail("usage: rex-web watch --pane BLOCK --url URL FILE")
 	}
-	eng, err := engine.New(*engineName, cfg)
-	if err != nil {
-		return fail("%v", err)
-	}
+	eng := engine.New(cfg)
 	if !lockWatch(*pane, fs.Arg(0)) {
 		return 0 // one watcher per page and pane is enough
 	}

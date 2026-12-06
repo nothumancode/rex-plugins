@@ -11,7 +11,7 @@ Consult (and keep updated) './references/' for other sources of information that
 
 ## Plugins
 
-- `web/` - rex-web: web pages and agent-made HTML in Rex panes (kb, Ladybird). See web/README.md.
+- `web/` - rex-web: web pages and agent-made HTML in Rex panes (kb: headless Chrome). See web/README.md.
 
 <!-- entire-agent:begin -->
 Read .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.

@@ -97,6 +97,11 @@ type Options struct {
 	Share    bool   // share cookies with them
 	// Extensions is the directory of the extensions to load (see List).
 	Extensions string
+	// Pane is the Rex pane kb runs in, if any; View the view its pages
+	// start in (see ViewAuto), and Viewer who sizes the pane.
+	Pane   string
+	View   string
+	Viewer Viewer
 }
 
 // Run is the program kb runs as its browser. Started with a DevTools pipe
@@ -152,8 +157,13 @@ func Run(o Options, args []string) int {
 	}()
 
 	conn := NewConn(toChromeW)
+	view := startViews(conn, o.StateDir, o.Pane, o.View, o.Viewer)
+	defer view.close()
 	go func() {
 		_ = readMessages(fromChromeR, func(msg []byte) {
+			if s := endedSession(msg); s != "" {
+				view.forget(s)
+			}
 			if !conn.Deliver(msg) {
 				_, _ = kbOut.Write(msg) // kb may be gone; Chrome still needs reading
 			}
@@ -174,7 +184,7 @@ func Run(o Options, args []string) int {
 			if share != nil && isBrowserClose(msg) {
 				share.Close() // the last changes, while Chrome can still give them
 			}
-			_ = conn.Send(msg)
+			_ = view.send(msg)
 		})
 		// kb is gone, as when its pane closed: Chrome takes the end of its
 		// pipe as the sign to exit cleanly.

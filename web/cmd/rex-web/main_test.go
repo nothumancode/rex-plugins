@@ -22,12 +22,12 @@ func TestInterleave(t *testing.T) {
 }
 
 func TestParseOpen(t *testing.T) {
-	cfg := config.Config{Engine: "kb", Where: "right", Size: 50}
+	cfg := config.Config{Where: "right", Size: 50}
 	o, rest, err := parseOpen("open", []string{"rust", "traits", "--new", "--where", "below"}, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !o.newPane || o.where != "below" || o.size != 50 || o.engine != "kb" || o.focus {
+	if !o.newPane || o.where != "below" || o.size != 50 || o.focus {
 		t.Errorf("options %+v", o)
 	}
 	if !reflect.DeepEqual(rest, []string{"rust", "traits"}) {
@@ -35,6 +35,14 @@ func TestParseOpen(t *testing.T) {
 	}
 	if _, _, err := parseOpen("open", []string{"--where", "sideways", "x"}, cfg); err == nil {
 		t.Error("a bad --where should fail")
+	}
+	// --engine kb, which scripts passed when there was a choice, still parses;
+	// another browser is refused.
+	if _, _, err := parseOpen("open", []string{"--engine", "kb", "x"}, cfg); err != nil {
+		t.Errorf("--engine kb: %v", err)
+	}
+	if _, _, err := parseOpen("open", []string{"--engine", "ladybird", "x"}, cfg); err == nil {
+		t.Error("--engine ladybird should fail")
 	}
 }
 

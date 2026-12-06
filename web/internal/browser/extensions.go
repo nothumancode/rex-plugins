@@ -531,50 +531,82 @@ func addKey(manifest string, key []byte) error {
 // some open a page when installed (1Password its welcome and sign-in): the
 // first time in a profile, the page is left for the user; at later starts
 // it is closed before kb shows it, and rex-web ext open --setup opens it.
-// Load waits up to three seconds for such pages, and only for extensions
-// that opened one before.
+// Load waits up to waitFor for such pages, and only for extensions that
+// opened one at the last start in the profile: 1Password stops once its page
+// has been seen, and waiting then would only slow every start. It watches for
+// more for watchFor, since 1Password opens its page again a few seconds after
+// the first is closed.
 func Load(conn *Conn, dir, profile string) {
 	exts := List(dir)
 	if len(exts) == 0 {
 		return
 	}
 	marks := readMarks(filepath.Join(profile, marksFile))
-	before, _ := pages(conn)
+	before, err := pages(conn)
+	if err != nil {
+		before = map[string]page{}
+	}
 	for _, e := range exts {
 		_, err := conn.Call("Extensions.loadUnpacked", map[string]any{"path": e.Dir}, 20*time.Second)
 		logf("load %s %s: %v", e.Name, e.Version, err)
 	}
+	quiet := map[string]bool{}
+	for _, id := range marks[quietKey] {
+		quiet[id] = true
+	}
 	var wait []string
 	for _, e := range exts {
-		if len(marks[e.ID]) > 0 {
+		if len(marks[e.ID]) > 0 && !quiet[e.ID] {
 			wait = append(wait, e.ID)
 		}
 	}
-	w := &pageWatch{conn: conn, before: before, marks: marks, opened: map[string]string{}, profile: profile, dir: dir}
-	start := time.Now()
-	for len(wait) > 0 && time.Since(start) < 3*time.Second && !w.allOpened(wait) {
+	start, hold, watch := time.Now(), waitFor, watchFor
+	w := &pageWatch{conn: conn, before: before, marks: marks, opened: map[string]string{}, profile: profile, dir: dir, start: start}
+	for len(wait) > 0 && time.Since(start) < hold && !w.allOpened(wait) {
 		w.check()
 		time.Sleep(100 * time.Millisecond)
 	}
 	go func() {
-		for time.Since(start) < 6*time.Second {
+		for time.Since(start) < watch {
 			w.check()
 			time.Sleep(250 * time.Millisecond)
 		}
+		w.settle(exts)
 	}()
 }
 
 const marksFile = "rex-web-extensions.json"
 
+// quietKey, in the marks, lists the extensions that opened no page at the
+// last start in the profile, though they opened one before. (Not an
+// extension id: those are 32 letters a to p.)
+const quietKey = "quiet"
+
+// waitFor is how long Load holds kb back for an extension's page, so that kb
+// doesn't show it before it is closed.
+var waitFor = 3 * time.Second
+
+// watchFor is how long after loading the extensions Load watches for the
+// pages they open. 1Password, its first page closed, opened it again 4.4 s
+// later under kb.
+var watchFor = 15 * time.Second
+
 // pageWatch notes pages extensions open as they install, and closes those
 // of extensions that opened them before in the profile.
+//
+// An extension's own page (chrome.tabs.create) is a new target that starts
+// at the extension's address and has no opener. Pages the user asked for
+// aren't: rex-web opens a window from the page shown (window.open, which
+// gives it an opener) and then loads the address in it, and a new web view
+// loads it in Chrome's first page, which is there before Load starts.
 type pageWatch struct {
 	conn         *Conn
-	before       map[string]string
+	before       map[string]page
 	marks        map[string][]string
 	profile, dir string
 	mu           sync.Mutex
 	opened       map[string]string // extension id: the page it opened
+	start        time.Time
 }
 
 func (w *pageWatch) check() {
@@ -584,25 +616,27 @@ func (w *pageWatch) check() {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for target, u := range now {
+	for target, p := range now {
 		if _, ok := w.before[target]; ok {
 			continue
 		}
-		w.before[target] = u
-		id, ok := extensionOf(u)
+		w.before[target] = p
+		id, ok := extensionOf(p.URL)
 		if !ok {
 			continue
 		}
-		if _, seen := w.opened[id]; seen {
-			continue // the user's, as with rex-web ext open --setup
+		at := time.Since(w.start).Round(10 * time.Millisecond)
+		if p.Opener != "" {
+			logf("left %s at %s: a page opened it", p.URL, at)
+			continue
 		}
-		w.opened[id] = u
+		w.opened[id] = p.URL
 		if len(w.marks[id]) > 0 {
 			_, err := w.conn.Call("Target.closeTarget", map[string]any{"targetId": target}, 5*time.Second)
-			logf("closed %s, opened again by %s: %v", u, id, err)
+			logf("closed %s at %s, opened again by %s: %v", p.URL, at, id, err)
 		} else {
-			w.marks[id] = []string{u}
-			logf("left %s, opened by %s for the first time in this profile", u, id)
+			w.marks[id] = []string{p.URL}
+			logf("left %s at %s, opened by %s for the first time in this profile", p.URL, at, id)
 		}
 		w.record()
 	}
@@ -617,6 +651,30 @@ func (w *pageWatch) allOpened(ids []string) bool {
 		}
 	}
 	return true
+}
+
+// settle notes which extensions opened no page this start, though they
+// had in the profile before, so the next start doesn't wait for them.
+func (w *pageWatch) settle(exts []Extension) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var quiet []string
+	for _, e := range exts {
+		if _, opened := w.opened[e.ID]; !opened && len(w.marks[e.ID]) > 0 {
+			quiet = append(quiet, e.ID)
+		}
+	}
+	sort.Strings(quiet)
+	if strings.Join(quiet, " ") == strings.Join(w.marks[quietKey], " ") {
+		return
+	}
+	if len(quiet) == 0 {
+		delete(w.marks, quietKey)
+	} else {
+		w.marks[quietKey] = quiet
+	}
+	logf("extensions that opened no page this start: %v", quiet)
+	w.record()
 }
 
 // record notes, in the profile and for rex-web ext open --setup, the
@@ -662,8 +720,11 @@ func writeJSON(path string, v any) {
 	}
 }
 
-// pages returns Chrome's pages: target id, address.
-func pages(conn *Conn) (map[string]string, error) {
+// page is one of Chrome's pages: its address, and the page that opened it.
+type page struct{ URL, Opener string }
+
+// pages returns Chrome's pages by target id.
+func pages(conn *Conn) (map[string]page, error) {
 	raw, err := call(conn, "Target.getTargets", nil)
 	if err != nil {
 		return nil, err
@@ -673,15 +734,16 @@ func pages(conn *Conn) (map[string]string, error) {
 			TargetID string `json:"targetId"`
 			Type     string `json:"type"`
 			URL      string `json:"url"`
+			OpenerID string `json:"openerId"`
 		} `json:"targetInfos"`
 	}
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, err
 	}
-	m := map[string]string{}
+	m := map[string]page{}
 	for _, t := range r.TargetInfos {
 		if t.Type == "page" {
-			m[t.TargetID] = t.URL
+			m[t.TargetID] = page{t.URL, t.OpenerID}
 		}
 	}
 	return m, nil

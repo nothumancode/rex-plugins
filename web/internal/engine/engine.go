@@ -1,4 +1,5 @@
-// Package engine runs and drives the browsers that draw pages in a pane.
+// Package engine runs and drives kb (KittyBrowser), the browser that draws
+// pages in a pane: headless Chrome, shown with the kitty graphics protocol.
 package engine
 
 import (
@@ -14,46 +15,28 @@ import (
 // Instance is one web view running in a pane.
 type Instance struct {
 	Engine string `json:"engine"`
-	ID     string `json:"id"`   // kb's id (1-f9dc); the pane for Ladybird
+	ID     string `json:"id"`   // kb's id (1-f9dc)
 	Pane   string `json:"pane"` // the Rex block it is drawn in
 	URL    string `json:"url"`
 }
 
-// Engine is a browser that can draw in a terminal pane.
-type Engine interface {
-	Name() string
-	// Find returns the program, or an error saying how to install it.
-	Find() (string, error)
-	// ViewArgv is the command that shows url (which may be empty) in the
-	// current terminal at the given scale.
-	ViewArgv(program, url string, scale float64) []string
-	// List returns the running instances on this machine that are drawn in
-	// panes, given the panes of interest (nil for all known).
-	List(panes map[string]bool) ([]Instance, error)
-	// Open shows url in inst, in a new window of it when the engine has
-	// windows and newWindow is set.
-	Open(inst Instance, url string, newWindow bool) error
-	// Reload reloads inst's page.
-	Reload(inst Instance) error
-	// CurrentURL returns the address inst shows.
-	CurrentURL(inst Instance) (string, error)
+// New returns kb, as the settings have it.
+func New(cfg config.Config) *KB {
+	return &KB{cfg: cfg.KB}
 }
 
-// New returns the engine with the given name.
-func New(name string, cfg config.Config) (Engine, error) {
+// CheckName accepts what --engine took when rex-web had a choice of browsers,
+// for panes and scripts that still pass it: kb, by any of its names.
+func CheckName(name string) error {
 	switch name {
 	case "kb", "kittybrowser", "chrome", "":
-		return &KB{cfg: cfg.KB}, nil
-	case "ladybird":
-		return &Ladybird{cfg: cfg.Ladybird}, nil
+		return nil
 	}
-	return nil, fmt.Errorf("unknown engine %q: use kb or ladybird", name)
+	return fmt.Errorf("rex-web runs kb only: %q isn't available (Ladybird was removed)", name)
 }
 
-// All returns every engine.
-func All(cfg config.Config) []Engine {
-	return []Engine{&KB{cfg: cfg.KB}, &Ladybird{cfg: cfg.Ladybird}}
-}
+// LookPath finds a program on PATH or in the usual install directories.
+func LookPath(names ...string) string { return lookPath(names...) }
 
 // lookPath finds a program on PATH or in the usual install directories,
 // which a non-login shell's PATH may lack.
@@ -75,13 +58,18 @@ func lookPath(names ...string) string {
 	}
 	for _, d := range dirs {
 		for _, n := range names {
-			p := filepath.Join(d, n)
-			if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			if p := filepath.Join(d, n); isProgram(p) {
 				return p
 			}
 		}
 	}
 	return ""
+}
+
+// isProgram reports whether p is an executable file.
+func isProgram(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
 }
 
 func output(name string, args ...string) (string, error) {
