@@ -232,6 +232,7 @@ rex-web.
 
 | You see | Do |
 | --- | --- |
+| macOS: "rex-web" can't be opened, Apple can't check it | It was downloaded with a browser, which marks it; rex-web isn't notarized. Use the Quick start line (curl doesn't mark it), or `xattr -d com.apple.quarantine rex-web` |
 | `curl: (22) … 404` | No release for this kind of machine: rex-web runs on macOS and Linux, on x86_64 and ARM |
 | `rex-web X isn't released` | This rex-web was built from source, at a version not released yet: install a released one (Quick start), or release that version (below) |
 | `can't reach rex-web's releases` | This machine can't reach github.com; it uses the files it downloaded before, when it has them |
