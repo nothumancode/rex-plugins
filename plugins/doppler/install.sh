@@ -2,7 +2,7 @@
 # install.sh: install rex-doppler, the Doppler actions for Rex, on this host or
 # on another Rex host.
 #
-#   curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/doppler/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/plugins/doppler/install.sh | sh
 #   curl -fsSL …/install.sh | sh -s -- nixos-rex      another Rex host, by its label in `rex hosts`
 #   sh install.sh [HOST] [--token] [--uninstall] [--file PATH]
 #
@@ -25,7 +25,7 @@
 
 set -eu
 
-URL=${REX_DOPPLER_URL:-https://raw.githubusercontent.com/nothumancode/rex-plugins/main/doppler}
+URL=${REX_DOPPLER_URL:-https://raw.githubusercontent.com/nothumancode/rex-plugins/main/plugins/doppler}
 MARK=DOPPLER-INSTALL-EXIT
 
 die() {
@@ -36,7 +36,7 @@ die() {
 usage() {
 	case $0 in
 	*install.sh) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' ;;
-	*) printf 'Usage: install.sh [HOST] [--token] [--uninstall] [--file PATH]\nSee https://github.com/nothumancode/rex-plugins/tree/main/doppler\n' ;;
+	*) printf 'Usage: install.sh [HOST] [--token] [--uninstall] [--file PATH]\nSee https://github.com/nothumancode/rex-plugins/tree/main/plugins/doppler\n' ;;
 	esac
 }
 

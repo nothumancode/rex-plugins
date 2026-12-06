@@ -21,7 +21,7 @@ Rejected along the way:
   answers "requires the local Unix socket" over a remote connection.
 - SSH: Rex hosts are often reached over Tailscale or HTTP, not SSH.
 
-Decision: one POSIX `sh` script, `doppler/install.sh`.
+Decision: one POSIX `sh` script, `plugins/doppler/install.sh`.
 
 - On this host (`curl … | sh`): takes `doppler.lua` from `--file`, else from
   beside the script in a checkout, else downloads it from `REX_DOPPLER_URL`
@@ -46,7 +46,7 @@ Decision: one POSIX `sh` script, `doppler/install.sh`.
   own `printf` builds it, so the token is in no process's arguments.
   `--uninstall` removes the block and the file.
 
-Verified (`doppler/test/install-test.sh`, Debian with dash and mawk, Rex
+Verified (`plugins/doppler/test/install-test.sh`, Debian with dash and mawk, Rex
 1.0.1, a non-root user; and by hand):
 
 - This host: a fresh install, a second run that changes nothing, an older

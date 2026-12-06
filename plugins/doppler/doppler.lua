@@ -1,7 +1,7 @@
 -- doppler.lua: Doppler secrets in Rex, over Doppler's REST API (rex-doppler).
 --
 -- Install it, here or on another Rex host, with install.sh beside it:
---   curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/doppler/install.sh | sh
+--   curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/plugins/doppler/install.sh | sh
 --   curl -fsSL …/install.sh | sh -s -- HOST [--token]     HOST: a label in `rex hosts`
 -- Rex for Mac and Windows run these actions from their own host's copy, even in
 -- a session on another host; Rex for iOS runs them on the session's host, so

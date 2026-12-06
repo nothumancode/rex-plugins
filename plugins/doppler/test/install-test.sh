@@ -5,7 +5,7 @@
 # not touched. Needs rex, curl, python3 (for a local download server), gzip
 # and base64.
 #
-#   sh doppler/test/install-test.sh
+#   sh plugins/doppler/test/install-test.sh
 # shellcheck disable=SC2015 # `test && test || fail`: fail exits, so it is if-then-else here
 set -eu
 

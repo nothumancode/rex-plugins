@@ -1,9 +1,9 @@
-# The Rex plugins, one Go module each in plugins/, joined by go.work.
+# The Rex plugins, one folder each in plugins/; the Go ones are joined by go.work.
 #
 # Each plugin's Makefile has the targets build, test, vet, vet-all, dist and
 # clean; these run them for every plugin, with the programs in bin/ and
 # dist/ here. `make -C plugins/t-rex test` runs one plugin's.
-PLUGINS := web t-rex dictation
+PLUGINS := web t-rex dictation doppler
 PREFIX ?= $(HOME)/.local
 BINDIR := $(PREFIX)/bin
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)

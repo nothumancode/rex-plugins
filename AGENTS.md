@@ -11,11 +11,12 @@ Consult (and keep updated) './references/' for other sources of information that
 
 ## Plugins
 
-A monorepo: each plugin is a folder in `plugins/` with its own Go module, `Makefile` and `README.md`. See README.md, Layout and Develop.
+A monorepo: each plugin is a folder in `plugins/` with its own `Makefile` and `README.md`, and, for the Go ones, its own Go module. See README.md, Layout and Develop.
 
 - `plugins/web/` - rex-web: web pages and agent-made HTML in Rex panes (kb: headless Chrome). Released from CI (`.github/workflows/rex-web.yml`, tag `rex-web-v<plugins/web/VERSION>`) and in `flake.nix`. See plugins/web/README.md.
 - `plugins/t-rex/` - rewrites the text you just typed in a pane, in place, for a mode: command, prompt, SQL, email… (`t-rex`), with an extension for pi. The core `plugins/dictation/` builds on. See plugins/t-rex/README.md.
 - `plugins/dictation/` - voice dictation with LLM cleanup and modes (`rex-dictate`). Requires the t-rex module (`replace rex-plugins/t-rex => ../t-rex`). See plugins/dictation/README.md.
+- `plugins/doppler/` - rex-doppler: Doppler secrets set in panes from the command palette, values never shown. One Lua file (`doppler.lua`) and a POSIX `install.sh` that installs it here or on another Rex host; no Go. Its install URL is `https://raw.githubusercontent.com/nothumancode/rex-plugins/main/plugins/doppler/install.sh`. See plugins/doppler/README.md and its docs/adr.
 
 `go.work` joins the modules: from the top, `make test`, `make vet-all`, or `go test rex-plugins/...` (`./...` does not work at the top, which is no module). Inside a plugin's folder, `make test` or `go test ./...`. CI, releases and Nix build each module on its own (`GOWORK=off`), so a plugin must build without `go.work`.
 

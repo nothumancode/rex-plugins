@@ -13,14 +13,14 @@ each host. It needs no Doppler CLI.
 On your Mac, in a terminal (on Linux the same):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/doppler/install.sh | sh -s -- --token
+curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/plugins/doppler/install.sh | sh -s -- --token
 ```
 
 That puts `doppler.lua` beside Rex's `init.lua`, adds a block to `init.lua`
 that loads it, reloads Rex, checks the actions are there and, with `--token`,
 stores `DOPPLER_TOKEN` from your shell as this host's Doppler token. On a Mac,
-run from a checkout (`sh doppler/install.sh --token`; from the line above the
-first line names a downloaded copy), it printed:
+run from a checkout (`sh plugins/doppler/install.sh --token`; from the line
+above the first line names a downloaded copy), it printed:
 
 ```
 Installing rex-doppler on this host from ./doppler.lua…
@@ -41,7 +41,7 @@ else.
 From any host that has the plugin, by the other host's label in `rex hosts`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/doppler/install.sh | sh -s -- nixos-rex --token
+curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/plugins/doppler/install.sh | sh -s -- nixos-rex --token
 ```
 
 It installs this host's own copy of `doppler.lua` there (a download when this
@@ -179,9 +179,9 @@ The decisions behind this are in [docs/adr](docs/adr).
 ## Test
 
 ```sh
-sh doppler/test/install-test.sh
+sh plugins/doppler/test/install-test.sh
 ```
 
 It runs on Linux with Rex installed, with two throwaway Rex servers, so your
 own `~/.config/rex` isn't touched. CI runs it on every change under
-`doppler/`.
+`plugins/doppler/`.
