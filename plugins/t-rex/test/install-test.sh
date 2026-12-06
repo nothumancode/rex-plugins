@@ -30,12 +30,19 @@ passed=0
 note() { printf '\n== %s\n' "$*"; }
 ok() { passed=$((passed + 1)); printf 'pass  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; exit 1; }
+# step NAME COMMAND...: run it, show what it printed, and fail if it does.
+step() {
+  msg=$1
+  shift
+  if "$@" >"$root/out" 2>&1; then cat "$root/out"; else cat "$root/out"; fail "$msg"; fi
+}
+curl_sh() { (cd "$root" && curl -fsSL "$rel/install.sh" | as a env REX_PLUGINS_TAG="$1" sh -s -- "$what"); }
 
 # The system's programs, less Go.
 mkdir -p "$root/sysbin"
 for f in /usr/local/bin/* /usr/bin/* /bin/*; do
   case ${f##*/} in go | gofmt) continue ;; esac
-  [ -e "$root/sysbin/${f##*/}" ] || ln -s "$f" "$root/sysbin/"
+  [ -e "$root/sysbin/${f##*/}" ] || [ -L "$root/sysbin/${f##*/}" ] || ln -s "$f" "$root/sysbin/"
 done
 nogo=$root/sysbin:/usr/sbin:/sbin
 
@@ -78,7 +85,7 @@ done
 bin_a=$root/a/.local/bin bin_b=$root/b/.local/bin
 
 note "this machine: curl | sh"
-(cd "$root" && curl -fsSL "$rel/install.sh" | as a env REX_PLUGINS_TAG="$tag" sh -s -- "$what") | tee "$root/out"
+step "install.sh failed" curl_sh "$tag"
 grep -q "^Downloading .* from the release $tag" "$root/out" || fail "didn't download from the release"
 ! grep -q "Building" "$root/out" || fail "built from source"
 as a "$bin_a/$prog" version | grep -q "^$prog " || fail "$prog isn't in ~/.local/bin"
@@ -90,7 +97,7 @@ fi
 ok "installs from the release, without Go"
 
 note "this machine: a checksum that doesn't match"
-if (cd "$root" && curl -fsSL "$rel/install.sh" | as a env REX_PLUGINS_TAG="$tag-bad" sh -s -- "$what") >"$root/out" 2>&1; then
+if curl_sh "$tag-bad" >"$root/out" 2>&1; then
   fail "installed a file that doesn't match its checksum"
 fi
 grep -q "doesn't match its checksum" "$root/out" || fail "wrong message: $(cat "$root/out")"
@@ -98,7 +105,7 @@ grep -q "doesn't match its checksum" "$root/out" || fail "wrong message: $(cat "
 ok "refuses a file that doesn't match its checksum, and doesn't build instead"
 
 note "another host: $prog install HOST"
-as a "$bin_a/$prog" install "$far" | tee "$root/out"
+step "$prog install HOST failed" as a "$bin_a/$prog" install "$far"
 as b "$bin_b/$prog" version | grep -q "^$prog " || fail "$prog isn't in the other host's ~/.local/bin"
 rex -S "$far" actions 2>/dev/null | grep -q "^$action " || fail "no $action action on the other host"
 if [ "$prog" = rex-dictate ]; then
@@ -108,14 +115,14 @@ fi
 ok "installs on another host through Rex, and closes its sessions"
 
 note "another host: again"
-as a "$bin_a/$prog" install "$far" >"$root/out" 2>&1 || { cat "$root/out"; fail "a second install failed"; }
+step "a second install failed" as a "$bin_a/$prog" install "$far"
 ok "a second install on the other host works"
 
 note "uninstall: another host, then this machine"
-as a "$bin_a/$prog" uninstall "$far" | tee "$root/out"
+step "$prog uninstall HOST failed" as a "$bin_a/$prog" uninstall "$far"
 [ ! -e "$bin_b/$prog" ] || fail "$prog still on the other host"
 ! rex -S "$far" actions 2>/dev/null | grep -q "^$action " || fail "$action still on the other host"
-as a "$bin_a/$prog" uninstall >"$root/out"
+step "$prog uninstall failed" as a "$bin_a/$prog" uninstall
 [ ! -e "$bin_a/$prog" ] || fail "$prog still here"
 ! as a rex actions | grep -q "^$action " || fail "$action still here"
 ok "uninstalls on both"
