@@ -106,9 +106,12 @@ from_release() {
   [ "$what" = t-rex ] && main=t-rex names=t-rex
   tag=${REX_PLUGINS_TAG:-}
   if [ -z "$tag" ]; then
-    # The releases come newest first; rex-web's are among them.
-    tag=$(curl -fsSL "$API?per_page=100" 2>/dev/null | grep -o "\"tag_name\": *\"$main-v[^\"]*\"" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/') || true
-    [ -n "$tag" ] || { say "No release of $main found at $API" >&2; return 1; }
+    # The highest version among $main's releases (rex-web's are listed too,
+    # and the list isn't in release order).
+    v=$(curl -fsSL "$API?per_page=100" 2>/dev/null | grep -o "\"tag_name\": *\"$main-v[0-9][^\"]*\"" |
+      sed "s/.*\"$main-v\\([^\"]*\\)\"\$/\\1/" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1) || true
+    [ -n "$v" ] || { say "No release of $main found at $API" >&2; return 1; }
+    tag=$main-v$v
   fi
   curl -fsSL -o "$work/SHA256SUMS" "$RELEASES/$tag/SHA256SUMS" 2>/dev/null || { say "Can't get $tag's SHA256SUMS from $RELEASES" >&2; return 1; }
   for n in $names; do
