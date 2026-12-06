@@ -14,6 +14,11 @@ var Defaults string
 //go:embed starter.toml
 var Starter string
 
+// Version is t-rex's version, released as t-rex-v<Version>.
+//
+//go:embed VERSION
+var Version string
+
 // Lua is the Rex plugin that `t-rex install` installs beside init.lua.
 //
 //go:embed lua/t-rex.lua

@@ -1,18 +1,27 @@
 # rex-dictate (plugins/dictation), with the t-rex it builds on: gofmt, vet
-# for every system it runs on, and the tests on Linux and macOS.
+# for every system it runs on, the tests on Linux and macOS, rex-dictate and
+# t-rex for each kind of machine, and rex-dictate install HOST with real Rex
+# servers. A tag rex-dictate-v<plugins/dictation/VERSION> publishes the
+# programs as a release, which install.sh and `rex-dictate install HOST`
+# download: no machine needs Go or a C compiler.
 name: dictation
 
+# Pushes and pull requests that change rex-dictate or t-rex; a tag always
+# runs (path filters don't apply to tags).
 on:
   push:
     branches: ["**"]
+    tags: ["rex-dictate-v*"]
     paths:
       - "plugins/dictation/**"
       - "plugins/t-rex/**"
+      - "install.sh"
       - ".github/workflows/dictation.yml"
   pull_request:
     paths:
       - "plugins/dictation/**"
       - "plugins/t-rex/**"
+      - "install.sh"
       - ".github/workflows/dictation.yml"
   workflow_dispatch:
 
@@ -21,7 +30,7 @@ permissions:
 
 concurrency:
   group: dictation-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # Built as its own module (go.mod), not in the repository's go.work.
 env:
@@ -48,3 +57,117 @@ jobs:
       - name: go vet, for macOS, Linux and Windows
         run: make vet-all
       - run: go test -race -count=1 ./...
+
+  # rex-dictate for Linux (static) and Windows (with zig's C compilers, for
+  # the microphone), and t-rex for every system.
+  dist:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: plugins/dictation
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: plugins/dictation/go.mod
+          cache-dependency-path: plugins/dictation/go.sum
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.15.2
+      - name: rex-dictate for Linux and Windows, t-rex for every system
+        run: |
+          make dist LDFLAGS='-s -w -X main.build=release'
+          ./dist/rex-dictate-linux-amd64 version
+          file dist/*
+      - uses: actions/upload-artifact@v5
+        with:
+          name: rex-dictate-linux-windows
+          path: plugins/dictation/dist/
+          if-no-files-found: error
+
+  # rex-dictate for macOS, with the microphone: cgo needs a Mac.
+  dist-darwin:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: plugins/dictation
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: plugins/dictation/go.mod
+          cache-dependency-path: plugins/dictation/go.sum
+      - name: rex-dictate for macOS, arm64 and amd64
+        run: |
+          make dist-darwin LDFLAGS='-s -w -X main.build=release'
+          ./dist/rex-dictate-darwin-arm64 version
+          file dist/*
+      - uses: actions/upload-artifact@v5
+        with:
+          name: rex-dictate-darwin
+          path: plugins/dictation/dist/
+          if-no-files-found: error
+
+  # install.sh piped from curl, and rex-dictate install HOST, as a user runs
+  # them: with Rex on Linux, the programs above served as a release, and a
+  # second Rex server that stands for another host.
+  install:
+    needs: [dist, dist-darwin]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: rex-dictate-*
+          path: dist
+          merge-multiple: true
+      - name: Install Rex
+        run: curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sudo sh -s -- --tarball
+      - name: install.sh and rex-dictate install HOST, without Go
+        run: sh plugins/t-rex/test/install-test.sh rex-dictate dist
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/rex-dictate-v')
+    needs: [test, dist, dist-darwin, install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: The tag names plugins/dictation/VERSION
+        run: |
+          v=$(cat plugins/dictation/VERSION)
+          test "${GITHUB_REF_NAME}" = "rex-dictate-v$v" || { echo "tag ${GITHUB_REF_NAME} but plugins/dictation/VERSION is $v"; exit 1; }
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: rex-dictate-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          chmod +x rex-dictate-* t-rex-*
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      # Not marked latest: rex-web's install line downloads from the
+      # repository's latest release, which must stay rex-web's.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          rex-dictate ${VERSION}: voice dictation for Rex, cleaned up by t-rex's modes. With the t-rex it installs beside it.
+
+          Install on a Mac or a Linux machine (no Go or C compiler needed):
+
+          \`\`\`
+          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.sh | REX_PLUGINS_TAG=${GITHUB_REF_NAME} sh
+          \`\`\`
+
+          On another Rex host, from a machine that has rex-dictate: \`rex-dictate install HOST\`.
+          On Windows, download rex-dictate-windows-amd64.exe and t-rex-windows-amd64.exe (or -arm64.exe) into one folder and run \`.\\rex-dictate-windows-amd64.exe install\`.
+
+          On Linux, rex-dictate is static and has no microphone support: a Linux machine is a server to Rex, reached from Rex for Mac or Windows (which record on that computer) or Rex for iOS (which hears you on the phone).
+          EOF
+          gh release create "${GITHUB_REF_NAME}" dist/* --title "rex-dictate ${VERSION}" --notes-file notes.md --latest=false

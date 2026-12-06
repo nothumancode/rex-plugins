@@ -39,21 +39,43 @@ and on each server you reach from Rex for iOS.
 
 ## Install
 
-At the top of a copy of this repository:
+On a Mac or a Linux machine, in a terminal (no Go or C compiler needed):
 
 ```sh
-./install.sh          # rex-dictate and t-rex
+curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/install.sh | sh
 rex-dictate doctor
 ```
 
-`install.sh` builds both and runs `rex-dictate install`. It needs
-[Go](https://go.dev/dl/) 1.27 or later, and uses mise's or Nix's when Go is
-missing. The microphone code needs a C compiler too: Xcode's command line
-tools on a Mac, gcc on Linux. Without one, rex-dictate is built without
-recording, which is fine for a server that only Rex for iOS reaches. Run
-outside the repository (piped from `curl`, say), it clones the repository
-into `~/.local/share/rex-plugins` first, or updates that clone. Run it again
-to update.
+`install.sh` downloads rex-dictate and t-rex for this kind of machine from
+rex-dictate's newest release on GitHub, checks them against the release's
+`SHA256SUMS` and runs `rex-dictate install`, which installs both. Run it
+again to update.
+
+Then, for each server you reach from Rex for iOS, from this machine:
+
+```sh
+rex-dictate install nixos-rex      # another Rex host, by its label in `rex hosts`
+```
+
+That copies rex-dictate and t-rex for that kind of machine there (this
+machine's, or the release's), through Rex itself, so it needs no SSH, and
+the host needs neither Go nor access to GitHub. Then it runs
+`rex-dictate install` there. `rex-dictate uninstall nixos-rex` takes
+rex-dictate out again. A Windows host is refused: install there with the
+Windows programs, as below.
+
+On Linux, the released rex-dictate is static, so it runs on any Linux,
+NixOS and Alpine included, and has no microphone support. A Linux machine
+doesn't need it: to Rex it is a server, and Rex for Mac and Windows record
+on your computer, Rex for iOS on the phone (see [Where it
+listens](#where-it-listens)).
+
+From a copy of this repository, `./install.sh` builds both from that copy
+instead (`--from-source` does that piped from `curl` too, from a clone in
+`~/.local/share/rex-plugins`). That needs [Go](https://go.dev/dl/) 1.27 or
+later, and uses mise's or Nix's when Go is missing. The microphone code
+needs a C compiler too: Xcode's command line tools on a Mac, gcc on Linux.
+Without one, rex-dictate is built without recording.
 
 `rex-dictate install` copies rex-dictate to `~/.local/bin` (`--bin-dir` for
 another folder), writes `rex-dictate.lua` beside Rex's `init.lua` and loads
@@ -83,15 +105,24 @@ or turn it on in System Settings > Privacy & Security > Microphone. On
 Windows, "Let desktop apps access your microphone" must be on in Settings >
 Privacy & security > Microphone.
 
-To build for other machines from a Mac, `make dist` (here, or at the top of
-the repository) puts Linux and Windows binaries (amd64 and arm64) in `dist/`,
-with t-rex for every system, using zig as the C compiler
-(`make dist ZIG=/path/to/zig`). Copy `rex-dictate-…` and `t-rex-…` for the
-machine into one folder there and run `./rex-dictate-linux-amd64 install`
-(on Windows, `.\rex-dictate-windows-amd64.exe install`), which installs
-both. On NixOS, run `./install.sh` on the machine itself, which builds with
-Nix's Go and gcc when Go is missing, since the Linux binaries from `dist`
-expect a standard glibc layout.
+rex-dictate's [releases](https://github.com/nothumancode/rex-plugins/releases)
+(tagged `rex-dictate-v<VERSION>`) have rex-dictate for macOS and Windows
+with the microphone, and for Linux without it, amd64 and arm64, with the
+t-rex for every system that it installs beside it; `.github/workflows/dictation.yml`
+builds them. On Windows, which has no `sh` for `install.sh`, download
+`rex-dictate-windows-amd64.exe` and `t-rex-windows-amd64.exe` (or the
+`-arm64.exe` ones) into one folder and run
+`.\rex-dictate-windows-amd64.exe install`, which installs both.
+
+To build the same files: `make dist` (here, or at the top of the
+repository) puts the Linux and Windows ones in `dist/`, using zig as the C
+compiler for Windows (`make dist ZIG=/path/to/zig`), and `make dist-darwin`,
+on a Mac, the macOS ones.
+
+To release: set `VERSION`, then push the tag `rex-dictate-v<VERSION>`. The
+workflow tests, builds, installs from the files it built with real Rex
+servers, and publishes the release, not marked latest: the repository's
+latest release stays rex-web's, which its install line downloads.
 
 ## Use
 

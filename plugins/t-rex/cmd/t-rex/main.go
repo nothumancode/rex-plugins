@@ -26,6 +26,7 @@ import (
 	"rex-plugins/t-rex/capture"
 	"rex-plugins/t-rex/cli"
 	"rex-plugins/t-rex/config"
+	"rex-plugins/t-rex/host"
 	"rex-plugins/t-rex/install"
 	"rex-plugins/t-rex/preview"
 	"rex-plugins/t-rex/rewrite"
@@ -35,7 +36,12 @@ import (
 	"rex-plugins/t-rex/transform"
 )
 
-var version = "0.1.0"
+// version is t-rex's version, from plugins/t-rex/VERSION.
+var version = strings.TrimSpace(trex.Version)
+
+// build is "release" in the programs the release workflow builds
+// (.github/workflows/t-rex.yml), and empty in one built from source.
+var build string
 
 const usage = `t-rex: rewrite what you just typed in a Rex pane.
 
@@ -58,9 +64,11 @@ Modes
 
 Setup
   install    Copy t-rex into ~/.local/bin, then add its Rex actions and
-             shortcuts, the shell hook, the pi extension and a config
+             shortcuts, the shell hook, the pi extension and a config;
+             install HOST does all that on another Rex host
   setup      The same for t-rex where it is, without copying it
   uninstall  Take all that out again, keeping the config and history
+             (uninstall HOST: on another Rex host)
   hook       Print the shell hook for zsh, bash or fish
   doctor     Check the config, keys and Rex integration
   config     Show where the config is, or create it
@@ -527,14 +535,54 @@ func addSetupFlags(fs *flag.FlagSet) setupFlags {
 	}
 }
 
+// args are the flags given, to pass on to an install on another host.
+func (f setupFlags) args() []string {
+	var out []string
+	for _, a := range []struct {
+		set  bool
+		name string
+	}{{*f.noReload, "--no-reload"}, {*f.noHook, "--no-shell-hook"}, {*f.noPi, "--no-pi"}} {
+		if a.set {
+			out = append(out, a.name)
+		}
+	}
+	return out
+}
+
+const installUsage = `usage: t-rex install [options] [HOST]
+
+Copies t-rex into ~/.local/bin, then adds its Rex actions and shortcuts, the
+shell hook, the pi extension and a config, and reloads Rex. Run it again to
+update.
+
+With HOST, a Rex host by its label in "rex hosts" or its address, it does
+that there instead, through Rex itself (no SSH): it copies t-rex for that
+kind of machine there (this one, or one from t-rex's release on GitHub),
+then runs t-rex install there. The host needs neither Go nor access to
+GitHub. A Windows host is refused: install there with the Windows program.
+
+`
+
 // cmdInstall copies t-rex into ~/.local/bin (or --bin-dir), then sets it
-// up there.
+// up there; with a host, it does that on the host.
 func cmdInstall(args []string) int {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
-	dir := fs.String("bin-dir", install.BinDir(), "the folder to install t-rex in")
+	fs.Usage = func() { fmt.Fprint(fs.Output(), installUsage); fs.PrintDefaults() }
+	dir := fs.String("bin-dir", install.BinDir(), "the folder to install t-rex in (on this machine)")
 	f := addSetupFlags(fs)
-	if _, err := cli.Parse(fs, args); err != nil {
+	pos, err := cli.Parse(fs, args)
+	if err != nil {
 		return 2
+	}
+	switch {
+	case len(pos) > 1:
+		fs.Usage()
+		return 2
+	case len(pos) == 1:
+		if isSet(fs, "bin-dir") || *f.printLua {
+			return cli.Fail("--bin-dir and --print-lua are for this machine, not %s", pos[0])
+		}
+		return installOn(pos[0], f)
 	}
 	if *f.printLua {
 		return setup("", f)
@@ -544,6 +592,31 @@ func cmdInstall(args []string) int {
 		return cli.Fail("%v", err)
 	}
 	return setup(bin, f)
+}
+
+// installOn installs t-rex on another Rex host.
+func installOn(name string, f setupFlags) int {
+	self, err := install.SelfPath()
+	if err != nil {
+		return cli.Fail("%v", err)
+	}
+	args := append([]string{"install"}, f.args()...)
+	p := host.Program{
+		Name: "t-rex", Local: self, Tag: "t-rex-v" + version,
+		Module: "rex-plugins/t-rex", Package: "./cmd/t-rex", Dev: build != "release",
+	}
+	if err := host.Install(name, []host.Program{p}, args, install.Print); err != nil {
+		return cli.Fail("%v", err)
+	}
+	fmt.Printf("\nDone. In a session on %s, t-rex's keys and the T-Rex actions work (Rex for iOS uses the host's; Rex for Mac and Windows their own)\n", name)
+	return 0
+}
+
+// isSet reports whether the flag name was given.
+func isSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
 }
 
 // cmdSetup sets up this t-rex where it is, for one put in place some other
@@ -613,8 +686,25 @@ func cmdUninstall(args []string) int {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	noReload := fs.Bool("no-reload", false, "do not reload Rex's configuration")
 	keepBin := fs.Bool("keep-program", false, "leave the t-rex program in place")
-	if _, err := cli.Parse(fs, args); err != nil {
+	pos, err := cli.Parse(fs, args)
+	if err != nil {
 		return 2
+	}
+	if len(pos) > 1 {
+		return cli.Fail("usage: t-rex uninstall [--no-reload] [--keep-program] [HOST]")
+	}
+	if len(pos) == 1 {
+		var pass []string
+		if *noReload {
+			pass = append(pass, "--no-reload")
+		}
+		if *keepBin {
+			pass = append(pass, "--keep-program")
+		}
+		if err := host.Uninstall(pos[0], "t-rex", pass); err != nil {
+			return cli.Fail("%v", err)
+		}
+		return 0
 	}
 	if err := install.RemovePlugin("t-rex", install.Print); err != nil {
 		return cli.Fail("%v", err)

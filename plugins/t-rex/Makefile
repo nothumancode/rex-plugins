@@ -6,6 +6,8 @@
 BIN ?= bin
 DIST ?= dist
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
+# The release workflow adds -X main.build=release.
+LDFLAGS ?= -s -w
 TARGETS := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64
 
 .PHONY: build install setup uninstall test vet vet-all dist clean
@@ -39,7 +41,7 @@ dist:
 		os=$${p%/*}; arch=$${p#*/}; ext=; [ $$os = windows ] && ext=.exe; \
 		echo "$(DIST)/t-rex-$$os-$$arch$$ext"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch \
-			go build -trimpath -ldflags='-s -w' -o $(DIST)/t-rex-$$os-$$arch$$ext ./cmd/t-rex || exit 1; \
+			go build -trimpath -ldflags='$(LDFLAGS)' -o $(DIST)/t-rex-$$os-$$arch$$ext ./cmd/t-rex || exit 1; \
 	done
 
 clean:

@@ -1,16 +1,24 @@
-# t-rex (plugins/t-rex): gofmt, vet for every system it runs on,
-# and the tests on Linux and macOS.
+# t-rex (plugins/t-rex): gofmt, vet for every system it runs on, the tests
+# on Linux and macOS, t-rex for each kind of machine, and t-rex install HOST
+# with real Rex servers. A tag t-rex-v<plugins/t-rex/VERSION> publishes the
+# programs as a release, which install.sh and `t-rex install HOST` download:
+# no machine needs Go.
 name: t-rex
 
+# Pushes and pull requests that change t-rex; a tag always runs (path
+# filters don't apply to tags).
 on:
   push:
     branches: ["**"]
+    tags: ["t-rex-v*"]
     paths:
       - "plugins/t-rex/**"
+      - "install.sh"
       - ".github/workflows/t-rex.yml"
   pull_request:
     paths:
       - "plugins/t-rex/**"
+      - "install.sh"
       - ".github/workflows/t-rex.yml"
   workflow_dispatch:
 
@@ -19,7 +27,7 @@ permissions:
 
 concurrency:
   group: t-rex-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # Built as its own module (go.mod), not in the repository's go.work.
 env:
@@ -46,3 +54,85 @@ jobs:
       - name: go vet, for macOS, Linux and Windows
         run: make vet-all
       - run: go test -race -count=1 ./...
+
+  dist:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: plugins/t-rex
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: plugins/t-rex/go.mod
+          cache-dependency-path: plugins/t-rex/go.sum
+      - name: t-rex for macOS, Linux and Windows
+        run: |
+          make dist LDFLAGS='-s -w -X main.build=release'
+          ./dist/t-rex-linux-amd64 version
+          file dist/*
+      - uses: actions/upload-artifact@v5
+        with:
+          name: t-rex
+          path: plugins/t-rex/dist/
+          if-no-files-found: error
+
+  # install.sh piped from curl, and t-rex install HOST, as a user runs them:
+  # with Rex on Linux, the programs above served as a release, and a second
+  # Rex server that stands for another host.
+  install:
+    needs: [dist]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          name: t-rex
+          path: dist
+      - name: Install Rex
+        run: curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sudo sh -s -- --tarball
+      - name: install.sh and t-rex install HOST, without Go
+        run: sh plugins/t-rex/test/install-test.sh t-rex dist
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/t-rex-v')
+    needs: [test, dist, install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: The tag names plugins/t-rex/VERSION
+        run: |
+          v=$(cat plugins/t-rex/VERSION)
+          test "${GITHUB_REF_NAME}" = "t-rex-v$v" || { echo "tag ${GITHUB_REF_NAME} but plugins/t-rex/VERSION is $v"; exit 1; }
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v6
+        with:
+          name: t-rex
+          path: dist
+      - name: Checksums
+        working-directory: dist
+        run: |
+          chmod +x t-rex-*
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      # Not marked latest: rex-web's install line downloads from the
+      # repository's latest release, which must stay rex-web's.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          t-rex ${VERSION}: rewrite what you just typed in a Rex pane, in place.
+
+          Install on a Mac or a Linux machine (no Go needed):
+
+          \`\`\`
+          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.sh | REX_PLUGINS_TAG=${GITHUB_REF_NAME} sh -s -- t-rex
+          \`\`\`
+
+          On another Rex host, from a machine that has t-rex: \`t-rex install HOST\`.
+          On Windows, download t-rex-windows-amd64.exe (or -arm64.exe) and run \`.\\t-rex-windows-amd64.exe install\`.
+          EOF
+          gh release create "${GITHUB_REF_NAME}" dist/* --title "t-rex ${VERSION}" --notes-file notes.md --latest=false

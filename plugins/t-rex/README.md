@@ -46,22 +46,39 @@ still just after the result.
 
 ## Install
 
-At the top of a copy of this repository:
+On a Mac or a Linux machine, in a terminal (no Go needed):
 
 ```sh
-./install.sh t-rex    # t-rex alone
-./install.sh          # or t-rex and rex-dictate
+curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/install.sh | sh -s -- t-rex
 t-rex doctor
 ```
 
-`install.sh` builds t-rex and runs `t-rex install`. It needs
-[Go](https://go.dev/dl/) 1.27 or later, and uses mise's or Nix's when Go is
-missing; t-rex needs no C compiler. Run outside the repository (piped from
-`curl`, say), it clones the repository into `~/.local/share/rex-plugins`
-first, or updates that clone. Run it again to update.
+Without `-s -- t-rex` it installs rex-dictate too. `install.sh` downloads
+t-rex for this kind of machine from t-rex's newest release on GitHub,
+checks it against the release's `SHA256SUMS` and runs `t-rex install`. Run
+it again to update.
+
+Then, for each other Rex host you use, from this machine:
+
+```sh
+t-rex install nixos-rex      # another Rex host, by its label in `rex hosts`
+```
+
+That copies t-rex for that kind of machine there (this one's, or the
+release's), through Rex itself, so it needs no SSH, and the host needs
+neither Go nor access to GitHub. Then it runs `t-rex install` there.
+`t-rex uninstall nixos-rex` takes it out again. A Windows host is refused:
+install there with the Windows program, as below.
+
+From a copy of this repository, `./install.sh t-rex` builds t-rex from that
+copy instead (`--from-source` does that piped from `curl` too, from a clone
+in `~/.local/share/rex-plugins`). That needs [Go](https://go.dev/dl/) 1.27
+or later, and uses mise's or Nix's when Go is missing; t-rex needs no C
+compiler.
 
 `t-rex install` works the same for a t-rex you built or downloaded yourself,
-such as `./t-rex-linux-amd64 install` from `make dist`. It does six things,
+such as `./t-rex-linux-amd64 install` from the release or `make dist`. It
+does six things,
 keeping a copy of every file it changes in the state directory:
 
 1. copies t-rex to `~/.local/bin` (`--bin-dir` for another folder);
@@ -95,9 +112,17 @@ servers through Rex; Rex for iOS runs them on the session's server. The shell
 hook is read on the machine running t-rex, so in a session on another server
 t-rex reads the line off the screen instead.
 
-`make dist`, here or at the top of the repository, builds t-rex for macOS,
-Linux and Windows (amd64 and arm64) into `dist/`. Copy one to the machine and run its `install`; on Windows, which
-has no `sh` for `install.sh`, that is `.\t-rex-windows-amd64.exe install`.
+t-rex's [releases](https://github.com/nothumancode/rex-plugins/releases)
+(tagged `t-rex-v<VERSION>`) have it for macOS, Linux and Windows, amd64 and
+arm64, built by `.github/workflows/t-rex.yml`. On Windows, which has no `sh`
+for `install.sh`, download `t-rex-windows-amd64.exe` (or `-arm64.exe`) and
+run `.\t-rex-windows-amd64.exe install`. `make dist`, here or at the top of
+the repository, builds the same files into `dist/`.
+
+To release: set `VERSION`, then push the tag `t-rex-v<VERSION>`. The
+workflow tests, builds, installs from the files it built with real Rex
+servers, and publishes the release, not marked latest: the repository's
+latest release stays rex-web's, which its install line downloads.
 
 **Rex servers older than API revision 35** have no way to type keys into a
 pane, which every way but the hook needs. There t-rex works only in shells

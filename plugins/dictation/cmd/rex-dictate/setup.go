@@ -15,6 +15,7 @@ import (
 	"rex-plugins/dictation/internal/audio"
 	"rex-plugins/dictation/internal/localstt"
 	"rex-plugins/t-rex/config"
+	"rex-plugins/t-rex/host"
 	"rex-plugins/t-rex/install"
 	"rex-plugins/t-rex/modes"
 	"rex-plugins/t-rex/rex"
@@ -43,22 +44,64 @@ func renderLua(bin string) string {
 	).Replace(dictation.Lua)
 }
 
+const installUsage = `usage: rex-dictate install [options] [HOST]
+
+Copies rex-dictate into ~/.local/bin, then adds its Rex actions and
+shortcuts and a config, installs the t-rex beside it too, and reloads Rex.
+Run it again to update.
+
+With HOST, a Rex host by its label in "rex hosts" or its address, it does
+that there instead, through Rex itself (no SSH): it copies rex-dictate and
+t-rex for that kind of machine there (this machine's, or the ones from
+rex-dictate's release on GitHub), then runs rex-dictate install there. The
+host needs neither Go nor access to GitHub. On a Linux host, rex-dictate is
+the release's static one, without the microphone: Rex for iOS hears you on
+the phone. A Windows host is refused: install there with the Windows
+programs.
+
+`
+
 // cmdInstall copies rex-dictate into ~/.local/bin (or --bin-dir) and sets
-// it up there, with the t-rex beside it, which it installs too.
+// it up there, with the t-rex beside it, which it installs too; with a
+// host, it does that on the host.
 func cmdInstall(args []string) int {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
-	dir := fs.String("bin-dir", install.BinDir(), "the folder to install rex-dictate and t-rex in")
+	fs.Usage = func() { fmt.Fprint(fs.Output(), installUsage); fs.PrintDefaults() }
+	dir := fs.String("bin-dir", install.BinDir(), "the folder to install rex-dictate and t-rex in (on this machine)")
 	printLua := fs.Bool("print-lua", false, "print the Rex actions instead of installing them")
 	noReload := fs.Bool("no-reload", false, "do not reload Rex's configuration")
 	noTRex := fs.Bool("no-t-rex", false, "do not also install t-rex")
 	tf := trexFlags(fs)
-	if _, err := parse(fs, args); err != nil {
+	pos, err := parse(fs, args)
+	if err != nil {
 		return 2
+	}
+	self, err := install.SelfPath()
+	switch {
+	case len(pos) > 1:
+		fs.Usage()
+		return 2
+	case len(pos) == 1:
+		binDirSet := false
+		fs.Visit(func(f *flag.Flag) { binDirSet = binDirSet || f.Name == "bin-dir" })
+		if binDirSet || *printLua {
+			return fail("--bin-dir and --print-lua are for this machine, not %s", pos[0])
+		}
+		if err != nil {
+			return fail("%v", err)
+		}
+		pass := []string{"install"}
+		if *noReload {
+			pass = append(pass, "--no-reload")
+		}
+		if *noTRex {
+			pass = append(pass, "--no-t-rex")
+		}
+		return installOn(pos[0], self, findTRex(self, *dir), !*noTRex, append(pass, tf()...))
 	}
 	if *printLua {
 		return setup("", "", *printLua, *noReload, *noTRex, nil)
 	}
-	self, err := install.SelfPath()
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -67,6 +110,29 @@ func cmdInstall(args []string) int {
 		return fail("%v", err)
 	}
 	return setup(bin, findTRex(self, *dir), *printLua, *noReload, *noTRex, tf())
+}
+
+// installOn installs rex-dictate, and t-rex unless withTRex is false, on
+// another Rex host. Both come from rex-dictate's release, which has the
+// t-rex it was built with, when they don't come from this machine.
+func installOn(name, self, trexBin string, withTRex bool, args []string) int {
+	tag := "rex-dictate-v" + version
+	dev := build != "release"
+	programs := []host.Program{{
+		Name: "rex-dictate", Local: self, Tag: tag,
+		Module: "rex-plugins/dictation", Package: "./cmd/rex-dictate", Dev: dev, Mic: true,
+	}}
+	if withTRex {
+		programs = append(programs, host.Program{
+			Name: "t-rex", Local: trexBin, Tag: tag,
+			Module: "rex-plugins/t-rex", Package: "./cmd/t-rex", Dev: dev,
+		})
+	}
+	if err := host.Install(name, programs, args, install.Print); err != nil {
+		return fail("%v", err)
+	}
+	fmt.Printf("\nDone. In a session on %s, Rex for iOS has the Dictation actions (Rex for Mac and Windows use their own)\n", name)
+	return 0
 }
 
 // cmdSetup sets up this rex-dictate where it is, for one put in place some
@@ -171,8 +237,25 @@ func cmdUninstall(args []string) int {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	noReload := fs.Bool("no-reload", false, "do not reload Rex's configuration")
 	keepBin := fs.Bool("keep-program", false, "leave the rex-dictate program in place")
-	if _, err := parse(fs, args); err != nil {
+	pos, err := parse(fs, args)
+	if err != nil {
 		return 2
+	}
+	if len(pos) > 1 {
+		return fail("usage: rex-dictate uninstall [--no-reload] [--keep-program] [HOST]")
+	}
+	if len(pos) == 1 {
+		var pass []string
+		if *noReload {
+			pass = append(pass, "--no-reload")
+		}
+		if *keepBin {
+			pass = append(pass, "--keep-program")
+		}
+		if err := host.Uninstall(pos[0], "rex-dictate", pass); err != nil {
+			return fail("%v", err)
+		}
+		return 0
 	}
 	if err := install.RemovePlugin("rex-dictate", install.Print); err != nil {
 		return fail("%v", err)

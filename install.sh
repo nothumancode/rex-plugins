@@ -1,52 +1,152 @@
 #!/bin/sh
-# Install the Rex plugins on this machine: builds t-rex and rex-dictate
-# (plugins/t-rex, plugins/dictation) from source and runs their `install`
-# command, which copies them into ~/.local/bin and adds their Rex actions and
-# shortcuts, the shell hook, the pi extension and a config, then reloads Rex.
-# rex-web installs from its release instead: see plugins/web/README.md.
+# Install t-rex and rex-dictate on this machine: puts the programs in
+# ~/.local/bin and runs their `install` command, which adds their Rex
+# actions and shortcuts, the shell hook, the pi extension and a config, then
+# reloads Rex. rex-web and rex-doppler have installers of their own: see
+# plugins/web/README.md and plugins/doppler/README.md.
 #
-#   ./install.sh              t-rex and rex-dictate
-#   ./install.sh t-rex        t-rex alone
-#   ./install.sh t-rex --no-pi    anything after the name goes to `install`
+#   curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/install.sh | sh
+#   curl -fsSL …/install.sh | sh -s -- t-rex        t-rex alone
+#   ./install.sh                     from a copy of the repository: builds it
+#   ./install.sh t-rex --no-pi       anything after the name goes to `install`
+#   ./install.sh --from-source       build, even piped from curl
 #
-# Run outside a copy of the repository (piped from curl, say), it clones it
-# into ~/.local/share/rex-plugins first, or updates the clone there.
+# Piped from curl, it downloads the programs for this machine from the
+# newest release on GitHub (rex-dictate-v… has both, t-rex-v… has t-rex),
+# checks them against the release's SHA256SUMS and installs them: no Go or
+# C compiler needed. On Linux, the released rex-dictate has no microphone
+# support, which a Linux machine doesn't need with Rex (it is a server, and
+# Rex for Mac, Windows and iOS hear you where you are); --from-source on a
+# Linux machine with a C compiler builds it with the microphone.
 #
-# It needs Go 1.27 or later, and uses Nix's or mise's when Go is missing.
-# rex-dictate's microphone code also needs a C compiler (on Linux, Nix's
-# gcc when there is none); without one it is built without recording.
+# From a copy of the repository, with --from-source, or where there is no
+# release for this machine, it builds them: from that copy, or from a clone
+# it keeps in ~/.local/share/rex-plugins. That needs Go 1.27 or later (it
+# uses Nix's or mise's when Go is missing); rex-dictate's microphone code
+# also needs a C compiler (on Linux, Nix's gcc when there is none), without
+# which it is built without recording.
 #
 # Run it again to update. `t-rex uninstall` and `rex-dictate uninstall` take
 # the plugins out again.
 #
-# Settings: BIN_DIR (default ~/.local/bin), REX_PLUGINS_REPO (the git URL to
-# clone) and REX_PLUGINS_SRC (where to clone it).
+# Settings: BIN_DIR (default ~/.local/bin), REX_PLUGINS_TAG (the release to
+# install, such as rex-dictate-v0.1.0; default the newest), and for a mirror
+# or a test REX_PLUGINS_RELEASES (where the release files are), and
+# REX_PLUGINS_REPO and REX_PLUGINS_SRC (the git URL to clone, and where).
 set -eu
 
 REPO=${REX_PLUGINS_REPO:-https://github.com/nothumancode/rex-plugins.git}
-BIN_DIR=${BIN_DIR:-$HOME/.local/bin}
+RELEASES=${REX_PLUGINS_RELEASES:-https://github.com/nothumancode/rex-plugins/releases/download}
+API=https://api.github.com/repos/nothumancode/rex-plugins/releases
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
+has() { command -v "$1" >/dev/null 2>&1; }
+
+# --from-source, wherever it is, is this script's; the rest goes on.
+from_source=
+for a in "$@"; do
+  shift
+  case $a in
+    --from-source) from_source=1 ;;
+    *) set -- "$@" "$a" ;;
+  esac
+done
 
 what=all
 case "${1:-}" in
   t-rex | trex) what=t-rex; shift ;;
   dictation | rex-dictate | all | both) shift ;;
-  -h | --help) sed -n '2,23p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h | --help)
+    if [ -f "$0" ]; then awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; else say "See https://github.com/nothumancode/rex-plugins#install"; fi
+    exit 0 ;;
 esac
 
-# The source: this copy of the repository, or a clone kept up to date.
-src=
+# BIN_DIR, when set, goes to `install`; otherwise it uses ~/.local/bin.
+if [ -n "${BIN_DIR:-}" ]; then set -- --bin-dir "$BIN_DIR" "$@"; fi
+
+os=$(uname -s)
+exe=
+case "$os" in MINGW* | MSYS* | CYGWIN*) exe=.exe ;; esac
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/rex-plugins.XXXXXX")
+trap 'rm -rf "$work"' EXIT INT TERM
+
+# A copy of the repository, when this script is in one.
+checkout=
 case "$0" in
   */install.sh | install.sh)
     here=$(cd "$(dirname "$0")" && pwd)
-    if grep -q '^module rex-plugins/t-rex$' "$here/plugins/t-rex/go.mod" 2>/dev/null; then src=$here; fi
+    if grep -q '^module rex-plugins/t-rex$' "$here/plugins/t-rex/go.mod" 2>/dev/null; then checkout=$here; fi
     ;;
 esac
+
+sha256() {
+  if has sha256sum; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+# from_release downloads the programs for this machine from the release
+# into $work and prints the one to run. It returns 1 when there is no
+# release for this machine, and 3 when a download fails or doesn't match
+# its checksum, which stops the install.
+from_release() {
+  case "$os" in
+    Darwin) goos=darwin ;;
+    Linux) goos=linux ;;
+    MINGW* | MSYS* | CYGWIN*) goos=windows ;;
+    *) return 1 ;;
+  esac
+  case "$(uname -m)" in
+    x86_64 | amd64) goarch=amd64 ;;
+    arm64 | aarch64) goarch=arm64 ;;
+    *) return 1 ;;
+  esac
+  has curl || return 1
+  main=rex-dictate names="rex-dictate t-rex"
+  [ "$what" = t-rex ] && main=t-rex names=t-rex
+  tag=${REX_PLUGINS_TAG:-}
+  if [ -z "$tag" ]; then
+    # The releases come newest first; rex-web's are among them.
+    tag=$(curl -fsSL "$API?per_page=100" 2>/dev/null | grep -o "\"tag_name\": *\"$main-v[^\"]*\"" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/') || true
+    [ -n "$tag" ] || { say "No release of $main found at $API" >&2; return 1; }
+  fi
+  curl -fsSL -o "$work/SHA256SUMS" "$RELEASES/$tag/SHA256SUMS" 2>/dev/null || { say "Can't get $tag's SHA256SUMS from $RELEASES" >&2; return 1; }
+  for n in $names; do
+    f=$n-$goos-$goarch$exe
+    grep -q "[ *]$f\$" "$work/SHA256SUMS" || { say "$tag has no $f" >&2; return 1; }
+  done
+  say "Downloading $names for $goos/$goarch from the release $tag" >&2
+  for n in $names; do
+    f=$n-$goos-$goarch$exe
+    curl -fsSL -o "$work/$f" "$RELEASES/$tag/$f" || { say "install.sh: could not download $f from $RELEASES/$tag" >&2; return 3; }
+    want=$(grep "[ *]$f\$" "$work/SHA256SUMS" | cut -d' ' -f1)
+    [ "$(sha256 "$work/$f")" = "$want" ] ||
+      { say "install.sh: $f from $tag doesn't match its checksum: not installing it" >&2; return 3; }
+    chmod +x "$work/$f"
+  done
+  printf '%s\n' "$work/$main-$goos-$goarch$exe"
+}
+
+if [ -z "$checkout" ] && [ -z "$from_source" ]; then
+  status=0
+  prog=$(from_release) || status=$?
+  if [ "$status" = 0 ]; then
+    say ""
+    # rex-dictate installs the t-rex beside it too. Not exec: the trap
+    # removes the downloads afterwards.
+    status=0
+    "$prog" install "$@" || status=$?
+    exit "$status"
+  fi
+  [ "$status" = 1 ] || exit 1
+  say "Building from source instead"
+fi
+
+# The source: this copy of the repository, or a clone kept up to date.
+src=$checkout
 if [ -z "$src" ]; then
   src=${REX_PLUGINS_SRC:-${XDG_DATA_HOME:-$HOME/.local/share}/rex-plugins}
-  command -v git >/dev/null 2>&1 || die "git is needed to fetch the source"
+  has git || die "git is needed to fetch the source"
   if [ -d "$src/.git" ]; then
     say "Updating $src"
     git -C "$src" pull --ff-only --quiet || die "could not update $src: fix it, or remove it to clone again"
@@ -59,10 +159,6 @@ if [ -z "$src" ]; then
 fi
 cd "$src"
 
-os=$(uname -s)
-exe=
-case "$os" in MINGW* | MSYS* | CYGWIN*) exe=.exe ;; esac
-
 # rex-dictate records through cgo, so it needs a C compiler; Xcode's command
 # line tools on a Mac.
 has_cc() {
@@ -72,14 +168,13 @@ has_cc() {
     command -v "${CC:-cc}" >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1 || command -v clang >/dev/null 2>&1
   fi
 }
-has() { command -v "$1" >/dev/null 2>&1; }
 
 # Nix supplies Go, and on Linux gcc, when they are missing, as on NixOS.
 if [ -z "${REX_PLUGINS_IN_NIX:-}" ] && has nix &&
   { { ! has go && ! has mise; } || { [ "$what" = all ] && [ "$os" = Linux ] && ! has_cc; }; }; then
   say "Using Go and gcc from Nix"
   REX_PLUGINS_IN_NIX=1 exec nix --extra-experimental-features 'nix-command flakes' \
-    shell nixpkgs#go nixpkgs#gcc --command sh "$src/install.sh" "$what" "$@"
+    shell nixpkgs#go nixpkgs#gcc --command sh "$src/install.sh" --from-source "$what" "$@"
 fi
 
 # Go: on PATH, else mise's.
@@ -95,8 +190,7 @@ fi
 # manager turned that off.
 export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
 
-build=$(mktemp -d "${TMPDIR:-/tmp}/rex-plugins.XXXXXX")
-trap 'rm -rf "$build"' EXIT INT TERM
+build=$work
 
 say "Building t-rex"
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$build/t-rex$exe" ./plugins/t-rex/cmd/t-rex
@@ -125,8 +219,8 @@ if [ "$what" = all ]; then
   fi
   say ""
   # rex-dictate installs the t-rex beside it too.
-  "$build/rex-dictate$exe" install --bin-dir "$BIN_DIR" "$@"
+  "$build/rex-dictate$exe" install "$@"
 else
   say ""
-  "$build/t-rex$exe" install --bin-dir "$BIN_DIR" "$@"
+  "$build/t-rex$exe" install "$@"
 fi

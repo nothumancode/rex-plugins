@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	dictation "rex-plugins/dictation"
 	"rex-plugins/dictation/internal/audio"
 	"rex-plugins/dictation/internal/hud"
 	"rex-plugins/dictation/internal/pipeline"
@@ -27,7 +28,12 @@ import (
 	"rex-plugins/t-rex/target"
 )
 
-var version = "0.1.0"
+// version is rex-dictate's version, from plugins/dictation/VERSION.
+var version = strings.TrimSpace(dictation.Version)
+
+// build is "release" in the programs the release workflow builds
+// (.github/workflows/dictation.yml), and empty in one built from source.
+var build string
 
 const usage = `rex-dictate: voice dictation for Rex.
 
@@ -48,10 +54,11 @@ Modes
 Setup
   providers  Choose the model that cleans up text; add providers and save their keys
   install    Copy rex-dictate into ~/.local/bin, then add its Rex actions
-             and shortcuts and a config; installs the t-rex beside it too
+             and shortcuts and a config; installs the t-rex beside it too;
+             install HOST does all that on another Rex host
   setup      The same for rex-dictate where it is, without copying it
   uninstall  Take out its Rex actions and the program, keeping t-rex, the
-             config and the history
+             config and the history (uninstall HOST: on another Rex host)
   doctor     Check the microphone, providers, keys and Rex integration
   config     Show where the config is, or create it
   local      Run the local transcription server

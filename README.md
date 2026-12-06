@@ -16,7 +16,20 @@ Plugins for [Rex](https://www.superlogical.com/rex/docs), one folder each in
 
 ## Install
 
-rex-web, on each machine that runs your Rex sessions (no Go or Rust needed):
+Each plugin installs with one line, needs no compiler, and installs on your
+other Rex hosts from this machine, through Rex itself (no SSH; the host
+needs no access to GitHub):
+
+| Plugin | On this machine | On another Rex host |
+| --- | --- | --- |
+| rex-web | the line below | `rex-web install HOST` |
+| t-rex | `curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/install.sh \| sh -s -- t-rex` | `t-rex install HOST` |
+| rex-dictate (with t-rex) | `curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/install.sh \| sh` | `rex-dictate install HOST` |
+| rex-doppler | `curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/plugins/doppler/install.sh \| sh -s -- --token` | the same line with `-s -- HOST --token` |
+
+HOST is a host's label in `rex hosts`. Run a line again to update.
+
+rex-web, on each machine that runs your Rex sessions:
 
 ```sh
 d=$(mktemp -d) && curl -fLo "$d/rex-web" https://github.com/nothumancode/rex-plugins/releases/latest/download/rex-web-$(uname -s)-$(uname -m) && chmod +x "$d/rex-web" && "$d/rex-web" install; rm -rf "$d"
@@ -25,37 +38,38 @@ d=$(mktemp -d) && curl -fLo "$d/rex-web" https://github.com/nothumancode/rex-plu
 or with Nix, `nix profile install github:nothumancode/rex-plugins`, then
 `rex-web install`. Its [README](plugins/web/README.md#install) has the rest.
 
-t-rex and rex-dictate, from source:
+t-rex and rex-dictate: `install.sh` downloads them for this kind of machine
+from their newest release, checks them against the release's `SHA256SUMS`
+and runs their `install` command. That copies them into `~/.local/bin`,
+adds their actions and shortcuts to Rex (in the command palette under
+**T-Rex** and **Dictation**), and adds t-rex's shell hook, its pi extension
+and a config. From a copy of the repository, `./install.sh` (or
+`./install.sh t-rex`) builds them from it instead, with Go 1.27 or later
+(Nix's or mise's when Go is missing). Their READMEs,
+[t-rex](plugins/t-rex/README.md#install) and
+[rex-dictate](plugins/dictation/README.md#install), have the rest.
 
-```sh
-git clone https://github.com/nothumancode/rex-plugins.git
-rex-plugins/install.sh          # both
-rex-plugins/install.sh t-rex    # or t-rex alone
-```
+rex-doppler: `--token` also stores `DOPPLER_TOKEN` from your shell as that
+host's Doppler token. Its [README](plugins/doppler/README.md#install) has
+the rest.
 
-`install.sh` builds the programs (with Go 1.27 or later; it uses Nix's or
-mise's when Go is missing) and runs their `install` command. That copies
-them into `~/.local/bin`, adds their actions and shortcuts to Rex (in the
-command palette under **T-Rex** and **Dictation**), and adds t-rex's shell
-hook, its pi extension and a config. Run it again to update.
-
-rex-doppler, on any Rex host (`--token` also stores `DOPPLER_TOKEN` from
-your shell as that host's Doppler token):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/nothumancode/rex-plugins/main/plugins/doppler/install.sh | sh -s -- --token
-```
-
-Its [README](plugins/doppler/README.md#install) has the rest, including
-installing on another Rex host from this one.
-
-On Windows, which has no `sh`, build with `make dist` on another machine and
-run `.\rex-dictate-windows-amd64.exe install` there, with the t-rex `.exe`
-beside it.
+On Windows, which has no `sh`, download the `.exe` files from the
+[releases](https://github.com/nothumancode/rex-plugins/releases) and run
+`.\t-rex-windows-amd64.exe install`, or `.\rex-dictate-windows-amd64.exe
+install` with `t-rex-windows-amd64.exe` beside it. rex-web runs in WSL there.
 
 To take them out again, `rex-web uninstall`, `rex-dictate uninstall`,
-`t-rex uninstall` and `sh plugins/doppler/install.sh --uninstall`. The
-config, history and saved keys stay.
+`t-rex uninstall` (each with HOST for another host) and rex-doppler's line
+with `-s -- --uninstall`. The config, history and saved keys stay.
+
+## Releases
+
+Each plugin with programs is released on its own, from a tag that names its
+`VERSION`: `rex-web-v…`, `t-rex-v…` and `rex-dictate-v…` (rex-dictate's
+release has the t-rex it installs). Its workflow tests, builds for each
+kind of machine, and publishes the release. Only rex-web's are marked
+latest, since its install line downloads from the latest release.
+rex-doppler is one Lua file, installed from `main`.
 
 ## Layout
 
@@ -68,7 +82,7 @@ plugins/
 references/     notes on things the plugins depend on (KittyBrowser, speech to text…)
 go.work         joins the modules for gopls and `go test rex-plugins/...`
 Makefile        runs each plugin's Makefile
-install.sh      builds and installs t-rex and rex-dictate
+install.sh      installs t-rex and rex-dictate (from their release, or built)
 flake.nix       Nix packages: rex-web and its kb
 .github/        CI, one workflow per plugin
 ```

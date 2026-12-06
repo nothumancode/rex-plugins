@@ -13,6 +13,11 @@ import (
 //go:embed defaults.toml
 var Defaults string
 
+// Version is rex-dictate's version, released as rex-dictate-v<Version>.
+//
+//go:embed VERSION
+var Version string
+
 // Lua is the Rex plugin that `rex-dictate install` installs beside init.lua.
 //
 //go:embed lua/rex-dictate.lua
