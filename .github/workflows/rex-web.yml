@@ -146,9 +146,16 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           python3 -m http.server 8765 --bind 127.0.0.1 --directory rel > "$t/http.log" 2>&1 &
           cp web/testdata/fake-rex "$t/fakebin/rex"
+          # The system's programs, less Go and Rust (Ubuntu's runners have
+          # /usr/bin/go).
+          mkdir -p "$t/sysbin"
+          for f in /usr/bin/* /bin/*; do
+            case ${f##*/} in go|gofmt|cargo|rustc|rustup|rustdoc) continue ;; esac
+            ln -sf "$f" "$t/sysbin/"
+          done
           sleep 2
           rw=$PWD/rel/rex-web-v$v/rex-web-$(uname -s)-$(uname -m)
-          env -i HOME="$t/me" USER="$USER" TERM=xterm PATH="$t/fakebin:/usr/bin:/bin:/usr/sbin:/sbin" \
+          env -i HOME="$t/me" USER="$USER" TERM=xterm PATH="$t/fakebin:$t/sysbin:/usr/sbin:/sbin" \
             REX_WEB_RELEASES=http://127.0.0.1:8765 FAKE_HOME="$t/host" FAKE_DIR="$t/state" \
             bash -c 'if command -v go || command -v cargo; then echo "Go or Rust is on PATH"; exit 1; fi; exec "$0" install testhost' "$rw" \
             | tee "$t/install.log"
