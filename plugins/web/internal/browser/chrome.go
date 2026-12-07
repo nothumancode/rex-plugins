@@ -41,8 +41,18 @@ func linkName(real string) string {
 	return LinkPrefix + "chrome"
 }
 
+// NixChromium is the Chromium a Nix-built rex-web brings with it, set at
+// build time by the flake (on Linux).
+var NixChromium string
+
+// Fetched is where rex-web install puts the Chromium it gets through Nix on
+// NixOS, which has no browser unless the configuration adds one. main sets
+// it.
+var Fetched string
+
 // FindChrome finds the browser kb would start, in kb's order: KB_CHROME,
-// the usual applications on a Mac, then names on PATH.
+// the usual applications on a Mac, then names on PATH; then the Chromium
+// rex-web brings (NixChromium, Fetched).
 func FindChrome() (string, error) {
 	if c := os.Getenv("KB_CHROME"); c != "" && !IsLink(filepath.Base(c)) {
 		if strings.ContainsRune(c, '/') {
@@ -66,6 +76,11 @@ func FindChrome() (string, error) {
 	}
 	for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"} {
 		if p, err := exec.LookPath(name); err == nil {
+			return p, nil
+		}
+	}
+	for _, p := range []string{NixChromium, Fetched} {
+		if st, err := os.Stat(p); p != "" && err == nil && !st.IsDir() {
 			return p, nil
 		}
 	}

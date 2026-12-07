@@ -197,8 +197,11 @@ The README beside rex-web's source lists the rest.
   device the user is holding.
 - **Bot checks**: some sites stop a browser like this one with a CAPTCHA or
   "Just a moment…".
-- **Windows**: sessions must run in WSL to have web views; the iPhone and
-  Windows apps only show them.
+- **Windows**: web views run in WSL, never on Windows itself: in sessions of a
+  Rex server in WSL, or from a WSL shell in a Windows session (run `rex-web`
+  there; the palette's Web actions don't reach those yet). WSL needs its own
+  Chrome or Chromium (on NixOS, `rex-web install` gets Chromium through Nix).
+  The iPhone and Windows apps only show them.
 - **Cmd keys** on the Mac go to Rex (see Keys).
 
 ## Installing, updating, removing

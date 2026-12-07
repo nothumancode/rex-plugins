@@ -342,7 +342,7 @@ func runCopy(args []string) int {
 		say(f.note, "Copied as image", "copied a screenshot of the page to the clipboard")
 		return 0
 	} else if ok {
-		if _, err := rex.Run("open", "--client", id, path); err != nil {
+		if _, err := rex.Run("open", "--client", id, rex.Path(path)); err != nil {
 			return fail("copy: opening the screenshot on %s: %v (it is %s here)", label, err, path)
 		}
 		say(f.note, "Image opened on "+label,

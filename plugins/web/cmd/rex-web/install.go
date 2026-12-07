@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"rex-plugins/web/internal/browser"
 	"rex-plugins/web/internal/config"
 	"rex-plugins/web/internal/engine"
 	"rex-plugins/web/internal/release"
@@ -41,9 +42,11 @@ each kind of machine come from rex-web's release on GitHub.
   2. kb, which draws the pages: rex-web's own, built from KittyBrowser's
      source with rex-web's patch, which adds rex-web's items to the web
      view's ⋮ menu. It goes in ~/.local/share/rex-web/kb (with Nix, Nix's)
-  3. the Web actions, keys and palette entries in Rex, and the agent skill
+  3. on NixOS with no browser, Chromium, through Nix (nixpkgs#chromium),
+     linked from ~/.local/share/rex-web/chromium
+  4. the Web actions, keys and palette entries in Rex, and the agent skill
      (rex-web setup)
-  4. a check of it all (rex-web doctor)
+  5. a check of it all (rex-web doctor)
 
 Pages are drawn on the machine that runs the session, so install it on each
 machine that runs your Rex sessions; Rex for Mac, Windows and iOS only show
@@ -149,6 +152,8 @@ func installHere(o installOpts) int {
 		fmt.Printf("ok    kb: %s\n", p)
 	}
 
+	installChromium()
+
 	fmt.Println("Adding the Web actions and the agent skill…")
 	if code := runSetup(nil); code != 0 {
 		return code
@@ -160,6 +165,45 @@ func installHere(o installOpts) int {
 			"  echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/.zshrc   # or ~/.bashrc\n", bin)
 	}
 	return code
+}
+
+// installChromium gets Chromium through Nix on NixOS when no other browser is
+// there, or updates the one it got before. NixOS has a browser only if its
+// configuration adds one, and kb draws nothing without one. Elsewhere rex-web
+// doctor says what to install.
+func installChromium() {
+	p, err := browser.FindChrome()
+	if err == nil && p != config.FetchedChromium() {
+		return
+	}
+	if _, err := os.Stat("/etc/NIXOS"); err != nil {
+		return
+	}
+	nix, err := exec.LookPath("nix")
+	if err != nil {
+		fmt.Println("note  no browser, and no nix command to get Chromium with: add chromium to environment.systemPackages or home.packages")
+		return
+	}
+	fmt.Println("Getting Chromium through Nix, for kb (NixOS has no browser here)…")
+	link := config.ChromiumLink()
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		fmt.Printf("note  %v\n", err)
+		return
+	}
+	// --max-jobs 0: Chromium only comes from a binary cache. Built from
+	// source it takes hours and can stall the machine.
+	cmd := exec.Command(nix, "--extra-experimental-features", "nix-command flakes",
+		"build", "nixpkgs#chromium", "--max-jobs", "0", "--out-link", link)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Run(); err != nil {
+		if isExecutable(config.FetchedChromium()) {
+			fmt.Printf("note  updating Chromium through Nix: %v; keeping the one from before\n", err)
+		} else {
+			fmt.Printf("note  getting Chromium through Nix: %v; add chromium to environment.systemPackages or home.packages\n", err)
+		}
+		return
+	}
+	fmt.Printf("ok    Chromium from nixpkgs: %s\n", config.FetchedChromium())
 }
 
 // rexWebFor returns a rex-web for another kind of machine: built from
@@ -193,7 +237,7 @@ func rexWebFor(platform, goos, goarch, work string) (string, error) {
 // installOn installs rex-web on another Rex host: it copies rex-web and kb
 // there, then runs rex-web install there.
 func installOn(host string, o installOpts) int {
-	if _, err := exec.LookPath("rex"); err != nil {
+	if !rex.Found() {
 		return fail("installing on %s needs the rex command", host)
 	}
 	h := &remote{host: host}
@@ -455,7 +499,7 @@ func (h *remote) put(src, dst string) error {
 	want := hex.EncodeToString(sum[:])
 	hash := "{ sha256sum ~/" + dst + ".part 2>/dev/null || shasum -a 256 ~/" + dst + ".part; }"
 	var got string
-	if _, err := h.rex(10*time.Minute, "cp", src, ":"+dst+".part"); err == nil {
+	if _, err := h.rex(10*time.Minute, "cp", rex.Path(src), ":"+dst+".part"); err == nil {
 		out, _, err := h.run("chmod +x ~/"+dst+".part && "+hash+" && mv ~/"+dst+".part ~/"+dst, time.Minute)
 		if err != nil {
 			return err
@@ -488,7 +532,7 @@ func (h *remote) put(src, dst string) error {
 			if err := os.WriteFile(chunk, j, 0o600); err != nil {
 				return err
 			}
-			if _, err := h.rex(time.Minute, "block", "call", "-b", block, "write", "@"+chunk); err != nil {
+			if _, err := h.rex(time.Minute, "block", "call", "-b", block, "write", "@"+rex.Path(chunk)); err != nil {
 				return fmt.Errorf("copying %s to %s: %v", filepath.Base(src), h.host, err)
 			}
 		}

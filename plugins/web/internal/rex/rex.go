@@ -3,11 +3,11 @@ package rex
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 )
@@ -15,11 +15,7 @@ import (
 // Available reports whether this process can talk to a Rex server: the rex
 // command exists and the process runs in a Rex terminal.
 func Available() bool {
-	if os.Getenv("REX_BLOCK") == "" {
-		return false
-	}
-	_, err := exec.LookPath("rex")
-	return err == nil
+	return os.Getenv("REX_BLOCK") != "" && Found()
 }
 
 // Run runs rex with args and returns its standard output.
@@ -28,7 +24,7 @@ func Run(args ...string) ([]byte, error) { return RunFor(30*time.Second, args...
 // RunFor is Run with a time limit of its own, for slow commands such as
 // copying a file to another host.
 func RunFor(limit time.Duration, args ...string) ([]byte, error) {
-	cmd := exec.Command("rex", args...)
+	cmd := command(context.Background(), nil, args...)
 	what := args[0]
 	if what == "-S" && len(args) > 2 {
 		what = args[2] // rex -S HOST COMMAND
@@ -48,7 +44,7 @@ func RunFor(limit time.Duration, args ...string) ([]byte, error) {
 			if msg == "" {
 				msg = err.Error()
 			}
-			return stdout.Bytes(), fmt.Errorf("rex %s: %s", what, msg)
+			return stdout.Bytes(), fmt.Errorf("rex %s: %s", what, hint(msg))
 		}
 	case <-time.After(limit):
 		_ = cmd.Process.Kill()
@@ -97,8 +93,7 @@ func Session(target string) string {
 	if s, ok := sessions[target]; ok {
 		return s
 	}
-	cmd := exec.Command("rex", "whoami", "--json")
-	cmd.Env = append(os.Environ(), "REX_BLOCK="+target)
+	cmd := command(context.Background(), []string{"REX_BLOCK=" + target}, "whoami", "--json")
 	var w Whoami
 	if out, err := cmd.Output(); err == nil && json.Unmarshal(out, &w) == nil && w.BlockID == target {
 		sessions[target] = w.SessionID
@@ -244,6 +239,7 @@ func Open(p Placement, argv []string) (Created, error) {
 		label = "web"
 	}
 	focus := fmt.Sprintf("--focus=%t", p.Focus)
+	argv, cwd := paneCommand(argv, p.Cwd)
 	var out struct {
 		BlockIDs []string `json:"block_ids"`
 		WindowID string   `json:"window_id"`
@@ -251,8 +247,8 @@ func Open(p Placement, argv []string) (Created, error) {
 	switch p.Where {
 	case "tab":
 		args := append(append([]string{"window", "new", label}, sessionArgs(anchor)...), focus, "--json")
-		if p.Cwd != "" {
-			args = append(args, "-c", p.Cwd)
+		if cwd != "" {
+			args = append(args, "-c", cwd)
 		}
 		args = append(args, "--")
 		args = append(args, argv...)
@@ -260,15 +256,15 @@ func Open(p Placement, argv []string) (Created, error) {
 			return Created{}, err
 		}
 	case "float":
-		return openFloat(anchor, label, size, p.Focus, p.Cwd, argv)
+		return openFloat(anchor, label, size, p.Focus, cwd, argv)
 	default:
 		dir := p.Where
 		if dir == "" {
 			dir = "right"
 		}
 		args := []string{"split", "-b", anchor, "--split=" + dir, "--ratio", fmt.Sprint(size), "--label", label, focus, "--json"}
-		if p.Cwd != "" {
-			args = append(args, "-c", p.Cwd)
+		if cwd != "" {
+			args = append(args, "-c", cwd)
 		}
 		args = append(args, "--")
 		args = append(args, argv...)

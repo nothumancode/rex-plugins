@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"rex-plugins/web/internal/config"
 )
 
 func TestAddIncludeKeepsConfigAndRunsOnce(t *testing.T) {
@@ -115,5 +117,18 @@ func TestKBHasMenu(t *testing.T) {
 	os.WriteFile(without, []byte("\x7fELF...KB_CHROME..."), 0o755)
 	if !kbHasMenu(with) || kbHasMenu(without) || kbHasMenu(filepath.Join(dir, "missing")) {
 		t.Fatal("kbHasMenu")
+	}
+}
+
+func TestKBDoctorChecksRexWebsBrowser(t *testing.T) {
+	t.Setenv("KB_CHROME", "")
+	var cfg config.Config
+	cfg.Chrome.Path = "/opt/chromium/chrome"
+	if env := kbDoctor("kb", cfg).Env; len(env) == 0 || env[len(env)-1] != "KB_CHROME=/opt/chromium/chrome" {
+		t.Errorf("kb doctor's environment ends %q, want KB_CHROME=/opt/chromium/chrome", env)
+	}
+	t.Setenv("KB_CHROME", "/usr/bin/chromium")
+	if env := kbDoctor("kb", cfg).Env; env != nil {
+		t.Errorf("KB_CHROME set: kb doctor's environment is %q, want this process's", env)
 	}
 }

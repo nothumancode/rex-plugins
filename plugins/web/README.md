@@ -121,7 +121,7 @@ one option.
 | | For | Get it |
 | --- | --- | --- |
 | Rex, with its `rex` command | everything | The Rex app on a Mac; Rex's server on a Linux host |
-| Chrome, Chromium, Edge or Brave | drawing pages, on each host | `brew install --cask google-chrome`; on Linux your distribution's `chromium` |
+| Chrome, Chromium, Edge or Brave | drawing pages, on each host | `brew install --cask google-chrome`; on Linux your distribution's `chromium`; on NixOS nothing: `rex-web install` gets Chromium through Nix when there's no browser |
 | curl | the first download | macOS and most Linux have it; a host you install on with `rex-web install HOST` needs nothing, not even access to GitHub |
 
 **kb**, the program that draws pages, is rex-web's own: KittyBrowser built
@@ -183,7 +183,15 @@ environment.systemPackages = [ inputs.rex-plugins.packages.${pkgs.system}.rex-we
 once as each user who runs Rex sessions: Nix can't add the actions to your
 `init.lua`. It leaves rex-web and kb where Nix put them, and rex-web uses the
 kb it was built with. Nix builds both from source, kb from KittyBrowser's
-source with rex-web's patch; their Go and Rust come from Nix.
+source with rex-web's patch; their Go and Rust come from Nix. On Linux the
+package brings nixpkgs' Chromium too, which rex-web uses when no other
+browser is on PATH.
+
+On NixOS without Nix's rex-web, `rex-web install` gets Chromium itself when
+it finds no browser: `nix build nixpkgs#chromium` from Nix's binary cache
+(never built from source), linked from `~/.local/share/rex-web/chromium`,
+which keeps it from the garbage collector until `rex-web uninstall`. Running
+`rex-web install` again updates it.
 
 ### Windows
 
@@ -193,6 +201,19 @@ puts the actions into the Windows app's own configuration (`%AppData%\rex`),
 since the Windows app runs actions from there: restart the app afterwards. kb
 doesn't run on Windows itself, so sessions on the Windows server can't show
 pages.
+
+A WSL shell in a session of the Windows server (a WSL profile in Rex for
+Windows) works too, when you run `rex-web` in it. Such a terminal belongs to the
+Windows server, so the `rex` in WSL, which asks the Rex server in WSL, can't
+find it ("block target … not found"). rex-web talks to Rex for Windows through
+its CLI, `rex.com`, instead, which WSL finds on the Windows PATH. It never runs
+`rex.exe` beside it: that is the app, and each call through it flashes a
+`rex-server.exe` window. The web pane it opens runs in the same WSL
+distribution through `wsl.exe`, with your shell's PATH (WSL's own has none of
+Nix's directories). kb still runs in WSL, so the distribution needs Chrome or
+Chromium on that PATH or rex-web's own (`rex-web doctor` checks; on NixOS,
+`rex-web install` gets Chromium through Nix). The palette's Web actions
+don't reach such sessions yet: run `rex-web` from the shell there.
 
 ### iPhone and iPad
 
@@ -240,6 +261,8 @@ rex-web.
 | `KittyBrowser's kb doesn't run here` | `--upstream-kb` on NixOS or Alpine: run `rex-web install` without it |
 | `can't start a terminal on HOST` | Rex can't reach the host: check `rex hosts`, and open a session there in the app once |
 | Shift+Cmd+O does nothing | `rex config reload`; on Windows, restart the app |
+| A `rex-server.exe` window opens and closes, again and again, while rex-web runs in WSL | A rex-web from before 0.2.2 in a WSL shell of Rex for Windows ran `rex.exe`, which is the Rex app, for each call: update rex-web, which runs Rex's CLI, `rex.com` |
+| `rex split: Error: block target "block:…" not found` in WSL | A WSL shell in a Rex for Windows session, with a rex-web before 0.2.2: update rex-web. If it persists, rex-web didn't find `rex.com`: add `%LOCALAPPDATA%\Superlogical\Rex` to the Windows PATH |
 | `rex-web: command not found` | Add `~/.local/bin` to your PATH (`rex-web install` says how); the Rex actions work without it |
 | The ⋮ menu has no New tab or Copy page items | doctor's `menu` line says why: run `rex-web install` (without `--upstream-kb`), then reopen the web view |
 
@@ -655,7 +678,8 @@ unless asked; the relay removes that flag, as it did before.
 | --- | --- |
 | Mac → Rex for Mac | Tested: the actions run by the app (as a key or the palette runs them), all placements, reuse, live reload, stdin, mouse, keyboard and paste in pages. The key itself and the address prompt weren't pressed by hand |
 | Linux server (NixOS, an older Rex build) → Rex CLI | Tested: install, open, reuse, live reload, stdin, the actions, the static kb |
-| Linux / WSL → Rex for Windows | Expected to work; not tested (no Windows machine at hand), including the copy of the actions into `%AppData%\rex` |
+| Linux / WSL → Rex for Windows | Expected to work; not tested, including the copy of the actions into `%AppData%\rex` |
+| WSL shell in a Windows-server session → Rex for Windows | Tested on Windows 11 with Rex 1.0.1-preview.1, from WSL in throwaway sessions: before, `rex-web open` failed with "block target … not found"; now it opens a web pane through `rex.com` and `wsl.exe` (Debian and NixOS: kb and Chromium running, the page's address shown; on NixOS only once the pane got the shell's PATH, then with no browser on PATH through the Chromium `rex-web install` gets from Nix, claude.ai's sign-in page shown). Through `rex.exe`, the app, every call flashed a `rex-server.exe` window; through `rex.com` the app isn't started. The page wasn't seen in the app; the palette's actions don't run there yet |
 | any host → Rex for iOS | Seen by you: pages draw, but a view opened while the Mac sized the pane stayed at the Mac's scale (desktop layout, small text). Fixed by following the device; tested on the Mac by giving the relay another device's scale (restart at 2x with tabs, the shown tab and scroll restored) and with the iPhone's real client (Web: Open placed the pane below). Not yet seen on the phone: the restart at 3x, the automatic mobile view, Copy Page as Image |
 | Tabs, capture, copy, views (Mac) | Tested in the Mac app: Ctrl+T in a web view and in a shell, Ctrl+W, every palette entry, Markdown/HTML/PNG to the clipboard, mobile and desktop views as a page sees them, the automatic view on the Mac |
 | Sign-ins (Mac with Chrome 158, NixOS with Chromium 158) | Tested with a test site setting every kind of state: all of it survives closing the pane at once, a hangup and quitting; cookies reach a second web view within 2 s, a sign-out too; a view started later, or alone after another, starts signed in |

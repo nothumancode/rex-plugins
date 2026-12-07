@@ -2,6 +2,8 @@ package main
 
 import (
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 
 	"rex-plugins/web/internal/config"
@@ -72,5 +74,31 @@ func TestRoute(t *testing.T) {
 		if cmd != c.cmd || !reflect.DeepEqual(rest, c.rest) {
 			t.Errorf("route(%q, %v) = %q %v, want %q %v", c.argv0, c.args, cmd, rest, c.cmd, c.rest)
 		}
+	}
+}
+
+func TestPaneBrowserError(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("KB_CHROME", "")
+	var none config.Config
+	if err := paneBrowserError(false, none); err != nil {
+		t.Errorf("not a Rex for Windows pane: %v, want nil (the pane runs with the server's PATH)", err)
+	}
+	set := none
+	set.Chrome.Path = "/opt/chromium/chrome"
+	if err := paneBrowserError(true, set); err != nil {
+		t.Errorf("browser set in config: %v, want nil", err)
+	}
+	t.Setenv("KB_CHROME", "/opt/chromium/chrome")
+	if err := paneBrowserError(true, none); err != nil {
+		t.Errorf("KB_CHROME set: %v, want nil", err)
+	}
+	t.Setenv("KB_CHROME", "")
+	if runtime.GOOS == "darwin" {
+		t.Skip("FindChrome also looks in /Applications")
+	}
+	err := paneBrowserError(true, none)
+	if err == nil || !strings.Contains(err.Error(), "no Chrome") {
+		t.Errorf("no browser: %v, want FindChrome's error", err)
 	}
 }

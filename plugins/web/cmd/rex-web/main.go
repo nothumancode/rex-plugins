@@ -120,6 +120,7 @@ func selfPath() string {
 }
 
 func main() {
+	browser.Fetched = config.FetchedChromium()
 	cmd, args := route(os.Args[0], os.Args[1:])
 	var code int
 	switch cmd {
@@ -311,6 +312,9 @@ func open(cfg config.Config, o openOptions, input string) int {
 	if _, err := eng.Find(); err != nil {
 		return fail("%v", err)
 	}
+	if err := paneBrowserError(rex.Windows(), cfg); err != nil {
+		return fail("%v", err)
+	}
 	if o.anchor == "" && insideWebPane() {
 		// Web panes run only the browser, so this is rex-web's own pane
 		// program calling back: opening another pane would never end.
@@ -338,6 +342,21 @@ func open(cfg config.Config, o openOptions, input string) int {
 		res.ID = inst.ID
 	}
 	return report(o, res)
+}
+
+// paneBrowserError says that kb will find no browser in the pane about to
+// open, when that is known here: in a pane of Rex for Windows (windows), the
+// new pane runs on this machine with this process's PATH, so a browser missing
+// here is missing there, and the pane would close as soon as it opened.
+// Elsewhere the pane runs with the Rex server's environment, which may differ.
+func paneBrowserError(windows bool, cfg config.Config) error {
+	if !windows || cfg.Chrome.Path != "" {
+		return nil
+	}
+	if _, err := browser.FindChrome(); err != nil {
+		return fmt.Errorf("%v%s", err, chromeHint("browser:"))
+	}
+	return nil
 }
 
 func report(o openOptions, r openResult) int {

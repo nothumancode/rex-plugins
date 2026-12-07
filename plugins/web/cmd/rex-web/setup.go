@@ -344,8 +344,11 @@ func runDoctor(args []string) int {
 			bad("rex", err.Error())
 		} else {
 			ok("rex", fmt.Sprintf("server %s (API %d), pane %s", who.RexVersion, who.APIRevision, os.Getenv("REX_BLOCK")))
+			if rex.Windows() {
+				ok("  windows", "this pane is Rex for Windows' (WSL in it), reached through "+rex.Bin()+"; panes open here through wsl.exe")
+			}
 		}
-	} else if _, err := exec.LookPath("rex"); err != nil {
+	} else if !rex.Found() {
 		bad("rex", "the rex command isn't on PATH")
 	} else {
 		note("rex", "not in a Rex terminal: rex-web shows pages in the terminal it runs in")
@@ -355,7 +358,7 @@ func runDoctor(args []string) int {
 		bad("kb", err.Error())
 	} else {
 		ok("kb", p)
-		out, _ := exec.Command(p, "doctor").CombinedOutput()
+		out, _ := kbDoctor(p, cfg).CombinedOutput()
 		for _, line := range strings.Split(string(out), "\n") {
 			line = strings.TrimSpace(line)
 			for _, key := range []string{"graphics:", "browser:"} {
@@ -422,6 +425,24 @@ func runDoctor(args []string) int {
 	return 0
 }
 
+// kbDoctor is kb doctor, checking the browser rex-web gives kb (see
+// useRelay) rather than one kb finds itself: it may be one kb wouldn't find,
+// such as the Chromium rex-web install gets on NixOS.
+func kbDoctor(kb string, cfg config.Config) *exec.Cmd {
+	cmd := exec.Command(kb, "doctor")
+	if os.Getenv("KB_CHROME") != "" {
+		return cmd
+	}
+	real := cfg.Chrome.Path
+	if real == "" {
+		real, _ = browser.FindChrome()
+	}
+	if real != "" {
+		cmd.Env = append(os.Environ(), "KB_CHROME="+real)
+	}
+	return cmd
+}
+
 func chromeHint(key string) string {
 	if key != "browser:" {
 		return ""
@@ -430,11 +451,12 @@ func chromeHint(key string) string {
 	case "darwin":
 		return " (brew install --cask google-chrome)"
 	case "linux":
+		// NixOS first: NixOS-WSL is WSL too, and has no apt.
+		if _, err := os.Stat("/etc/NIXOS"); err == nil {
+			return " (NixOS: rex-web install gets Chromium through Nix, or add chromium to environment.systemPackages or home.packages)"
+		}
 		if isWSL() {
 			return " (in WSL: download google-chrome-stable_current_amd64.deb from google.com/chrome and sudo apt install ./it)"
-		}
-		if _, err := os.Stat("/etc/NIXOS"); err == nil {
-			return " (NixOS: add chromium to environment.systemPackages or home.packages)"
 		}
 		return " (install google-chrome-stable or chromium from your distribution)"
 	}

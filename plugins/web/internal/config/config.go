@@ -139,6 +139,14 @@ func CacheDir() string {
 // patches. rex-web prefers it to a kb on PATH.
 func BuiltKB() string { return filepath.Join(DataDir(), "kb", "kb") }
 
+// ChromiumLink is the link to the Chromium rex-web install gets through Nix
+// on NixOS: a Nix store path, which the link keeps from Nix's garbage
+// collector.
+func ChromiumLink() string { return filepath.Join(DataDir(), "chromium") }
+
+// FetchedChromium is that Chromium's program.
+func FetchedChromium() string { return filepath.Join(ChromiumLink(), "bin", "chromium") }
+
 // Load reads the configuration, applying the environment's override:
 // REX_WEB_SCALE.
 func Load() (Config, error) {

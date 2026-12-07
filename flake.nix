@@ -37,7 +37,8 @@
           };
         };
 
-        # rex-web, which uses the kb above (engine.BundledKB).
+        # rex-web, which uses the kb above (engine.BundledKB) and, on Linux,
+        # nixpkgs' Chromium.
         rex-web = pkgs.buildGoModule {
           pname = "rex-web";
           inherit version;
@@ -50,7 +51,12 @@
             "-w"
             "-X main.build=nix"
             "-X rex-plugins/web/internal/engine.BundledKB=${kb}/bin/kb"
-          ];
+          ]
+          # kb draws nothing without a browser, and NixOS has one only if its
+          # configuration adds one: on Linux rex-web brings Chromium, used when
+          # no other browser is on PATH (browser.NixChromium).
+          ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux
+            "-X rex-plugins/web/internal/browser.NixChromium=${pkgs.chromium}/bin/chromium";
           doCheck = false; # CI runs the tests (.github/workflows/rex-web.yml)
           meta = {
             description = "Web pages and HTML in Rex panes";
