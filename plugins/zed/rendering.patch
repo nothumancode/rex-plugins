@@ -1,0 +1,313 @@
+diff --git a/src/cli.rs b/src/cli.rs
+index 0ba5bcf..2c06ac9 100644
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -48,6 +48,10 @@ pub struct Args {
+     #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=240))]
+     pub fps: u32,
+ 
++    /// Keep the terminal client’s native pointer instead of drawing an RFB cursor.
++    #[arg(long)]
++    pub client_cursor: bool,
++
+     /// Never send input to the server.
+     #[arg(long)]
+     pub view_only: bool,
+@@ -129,6 +133,7 @@ impl Transfer {
+     /// because frames go out with responses suppressed.
+     pub fn resolve(self, caps: &crate::term::caps::Caps) -> crate::render::Transfer {
+         match self {
++            Transfer::Staged => crate::render::Transfer::Staged,
+             Transfer::Direct => crate::render::Transfer::Direct,
+             // An explicit request is honoured, but say so if the terminal never
+             // agreed to it.
+@@ -180,6 +185,8 @@ impl Transfer {
+ /// Which Kitty graphics transmission medium to use.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+ pub enum Transfer {
++    /// Upload changed tiles off screen, then present them together.
++    Staged,
+     /// Whatever is known to work everywhere, currently the same as `direct`.
+     Auto,
+     /// Base64 in the escape sequence itself. Works everywhere, including SSH.
+diff --git a/src/render/mod.rs b/src/render/mod.rs
+index b2adafb..0631d70 100644
+--- a/src/render/mod.rs
++++ b/src/render/mod.rs
+@@ -11,6 +11,7 @@
+ 
+ pub mod framebuffer;
+ pub mod scale;
++mod scroll_plane;
+ pub mod testpattern;
+ 
+ use crate::cli::ScaleMode;
+@@ -398,6 +399,8 @@ pub struct FrameStats {
+ /// How tile pixels reach the terminal.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum Transfer {
++    /// Upload off screen and reuse bands when the desktop scrolls.
++    Staged,
+     /// Base64 in the escape sequence. Works everywhere, including over SSH.
+     Direct,
+     /// A shared memory object the terminal maps. Local terminals only, but skips
+@@ -443,6 +446,7 @@ struct Tile {
+ }
+ 
+ pub struct Renderer {
++    plane: scroll_plane::Plane,
+     layout: Layout,
+     grid: TileGrid,
+     /// What the terminal holds, tile by tile, in the current grid's order.
+@@ -479,6 +483,7 @@ impl Renderer {
+         Self {
+             // Nothing is held, so every tile is owed.
+             tiles: vec![Tile::default(); grid.len()],
++            plane: scroll_plane::Plane::default(),
+             owing: grid.len(),
+             generation: 0,
+             grid,
+@@ -536,6 +541,16 @@ impl Renderer {
+             return Vec::new();
+         }
+         let grid = TileGrid::new(&layout);
++        if self.transfer == Transfer::Staged {
++            self.grid = grid;
++            self.layout = layout;
++            self.tiles = vec![Tile::default(); grid.len()];
++            self.owing = grid.len();
++            self.plane.invalid = true;
++            self.cursor_placed = None;
++            self.cursor_owing = true;
++            return Vec::new();
++        }
+         let was_grid = self.grid;
+         let was = std::mem::take(&mut self.tiles);
+ 
+@@ -675,6 +690,10 @@ impl Renderer {
+     /// identical one, and one that did not comes back. The image data is untouched either
+     /// way -- an erase is about cells -- so this is forty bytes a tile and no pixels.
+     pub fn replace_all(&mut self, out: &mut Vec<u8>) {
++        if self.transfer == Transfer::Staged {
++            self.plane.repair = true;
++            return;
++        }
+         for ty in 0..self.grid.ny {
+             for tx in 0..self.grid.nx {
+                 let idx = usize::from(ty) * usize::from(self.grid.nx) + usize::from(tx);
+@@ -700,6 +719,9 @@ impl Renderer {
+         // erased. The other direction would leave a tile out.
+         let x = u32::from(col.saturating_sub(self.layout.origin_col)) * cell_w;
+         let y = u32::from(row.saturating_sub(self.layout.origin_row)) * cell_h;
++        if x < self.layout.dst_w && y < self.layout.dst_h {
++            self.plane.repair = true;
++        }
+         self.mark_dst(Rect::new(
+             x,
+             y,
+@@ -801,6 +823,7 @@ impl Renderer {
+     }
+ 
+     pub fn mark_all(&mut self) {
++        self.plane.invalid = true;
+         self.generation = self.generation.wrapping_add(1);
+         for ty in 0..self.grid.ny {
+             for tx in 0..self.grid.nx {
+@@ -810,7 +833,9 @@ impl Renderer {
+     }
+ 
+     pub fn has_work(&self) -> bool {
+-        self.owing > 0 || self.cursor_owing
++        self.owing > 0
++            || self.cursor_owing
++            || (self.transfer == Transfer::Staged && (self.plane.invalid || self.plane.repair))
+     }
+ 
+     #[cfg(test)]
+@@ -878,7 +903,9 @@ impl Renderer {
+     pub fn compose(&mut self, fb: &Framebuffer, out: &mut Vec<u8>) -> FrameStats {
+         let mut stats = FrameStats::default();
+         let before = out.len();
+-        if self.owing == 0 || self.grid.len() == 0 {
++        let repaint =
++            self.transfer == Transfer::Staged && (self.plane.invalid || self.plane.repair);
++        if (self.owing == 0 || self.grid.len() == 0) && !repaint {
+             // No tile is owed anything, but the pointer may be: it is a placement of its
+             // own now, and a frame that carries nothing else still has to carry that.
+             self.compose_cursor(out);
+@@ -925,6 +952,28 @@ impl Renderer {
+             (fb, self.layout.src.x, self.layout.src.y)
+         };
+ 
++        if self.transfer == Transfer::Staged {
++            // Two grid columns per band keeps long lines compressible without
++            // sending neighboring panes when a caret or sidebar changes.
++            let dirty: Vec<bool> = (0..self.grid.nx.div_ceil(2))
++                .map(|group| {
++                    (group * 2..(group * 2 + 2).min(self.grid.nx)).any(|tx| {
++                        (0..self.grid.ny).any(|ty| {
++                            let idx = usize::from(ty) * usize::from(self.grid.nx) + usize::from(tx);
++                            self.tiles[idx].held != Some(self.want(tx, ty))
++                        })
++                    })
++                })
++                .collect();
++            let width = 2 * u32::from(self.grid.tile_cols) * self.grid.cell_w;
++            let mut stats =
++                self.plane
++                    .compose(source, &self.layout, width, &dirty, &mut self.enc, out);
++            self.compose_cursor(out);
++            stats.bytes = out.len() - before;
++            return stats;
++        }
++
+         for ty in 0..self.grid.ny {
+             for tx in 0..self.grid.nx {
+                 let idx = usize::from(ty) * usize::from(self.grid.nx) + usize::from(tx);
+@@ -989,6 +1038,10 @@ impl Renderer {
+         stats
+     }
+ 
++    pub fn discard(&mut self) {
++        self.plane.discard();
++    }
++
+     /// Called once a composed frame has actually reached the terminal.
+     ///
+     /// Which is where the terminal's image store is caught up with, rather than in
+@@ -1000,6 +1053,7 @@ impl Renderer {
+     /// `want` is a pure function of the layout and the tile's damage generation, so there is
+     /// nothing to carry from the compose except the fact that it reached the terminal.
+     pub fn commit(&mut self) {
++        self.plane.commit();
+         for ty in 0..self.grid.ny {
+             for tx in 0..self.grid.nx {
+                 let want = self.want(tx, ty);
+diff --git a/src/session.rs b/src/session.rs
+index 5159128..241f855 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -265,6 +265,7 @@ struct Session<B: Backend> {
+     remote_caps_lock: Option<bool>,
+     remote_num_lock: Option<bool>,
+ 
++    client_cursor: bool,
+     view_only: bool,
+     no_clipboard: bool,
+     /// Text put on the remote clipboard will not survive intact, so anything outside
+@@ -365,6 +366,7 @@ impl<B: Backend> Session<B> {
+             pushed_frames: false,
+             remote_caps_lock: None,
+             remote_num_lock: None,
++            client_cursor: args.client_cursor,
+             view_only: args.view_only,
+             no_clipboard: args.no_clipboard,
+             clipboard_lossy: true,
+@@ -559,6 +561,7 @@ impl<B: Backend> Session<B> {
+                     self.rtt_measured_at = Some(Instant::now());
+                 }
+             }
++            Update::Cursor { .. } if self.client_cursor => {}
+             Update::Cursor {
+                 size,
+                 hotspot,
+@@ -813,9 +816,11 @@ impl<B: Backend> Session<B> {
+                 // Kept in terminal pixels, not the destination pixels the renderer wants:
+                 // a resize changes what a destination pixel means, and the pointer has to
+                 // be re-derived from where it actually is rather than left where it was.
+-                self.pointer_px = Some((tx, ty));
+-                let at = self.renderer.layout().terminal_px_to_dst(tx, ty);
+-                self.renderer.move_cursor(at);
++                if !self.client_cursor {
++                    self.pointer_px = Some((tx, ty));
++                    let at = self.renderer.layout().terminal_px_to_dst(tx, ty);
++                    self.renderer.move_cursor(at);
++                }
+ 
+                 // The popup is offered the pointer before the menu is, because it is
+                 // drawn over the menu: half the notes there are arrive from a menu item,
+@@ -1267,6 +1272,7 @@ impl<B: Backend> Session<B> {
+                 self.fps.tick();
+             }
+             Err(Busy::Full(buf)) => {
++                self.renderer.discard();
+                 self.dropped += 1;
+                 self.writer.recycle(buf);
+                 // The wipe went out with the frame or not at all: dropping it here would
+diff --git a/src/term/kitty.rs b/src/term/kitty.rs
+index 183945a..8c1f8c8 100644
+--- a/src/term/kitty.rs
++++ b/src/term/kitty.rs
+@@ -123,6 +123,14 @@ impl KittyEncoder {
+     ///
+     /// `rgb` must be exactly `w * h * 3` bytes of packed RGB.
+     pub fn place_rgb(&mut self, out: &mut Vec<u8>, at: Placement, rgb: &[u8]) {
++        self.encode_rgb(out, at, rgb, true);
++    }
++
++    pub fn upload_rgb(&mut self, out: &mut Vec<u8>, at: Placement, rgb: &[u8]) {
++        self.encode_rgb(out, at, rgb, false);
++    }
++
++    fn encode_rgb(&mut self, out: &mut Vec<u8>, at: Placement, rgb: &[u8], place: bool) {
+         let Placement { id, col, row, w, h } = at;
+         debug_assert_eq!(rgb.len(), (w as usize) * (h as usize) * 3);
+         if w == 0 || h == 0 || rgb.is_empty() {
+@@ -151,19 +159,24 @@ impl KittyEncoder {
+         b64.clear();
+         BASE64.encode_string(data, b64);
+ 
+-        release_placement(out, id);
+-
+-        // Place at the cursor, so put the cursor where the tile goes. CUP is
+-        // one-based.
+-        let _ = write!(out, "\x1b[{};{}H", row as u32 + 1, col as u32 + 1);
++        if place {
++            release_placement(out, id);
++            let _ = write!(out, "\x1b[{};{}H", row as u32 + 1, col as u32 + 1);
++        }
+ 
+         let bytes = b64.as_bytes();
+         let mut chunks = bytes.chunks(CHUNK);
+         let first = chunks.next().unwrap_or(b"");
+         let mut remaining = bytes.len().saturating_sub(first.len());
+ 
+-        out.extend_from_slice(b"\x1b_Ga=T,q=2,C=1,z=-1,f=24,i=");
+-        let _ = write!(out, "{id},p={PLACEMENT_ID},s={w},v={h}");
++        if place {
++            let _ = write!(
++                out,
++                "\x1b_Ga=T,q=2,C=1,z=-1,f=24,i={id},p={PLACEMENT_ID},s={w},v={h}"
++            );
++        } else {
++            let _ = write!(out, "\x1b_Ga=t,q=2,f=24,i={id},s={w},v={h}");
++        }
+         if *compress {
+             out.extend_from_slice(b",o=z");
+         }
+@@ -326,6 +339,25 @@ pub fn place_existing(out: &mut Vec<u8>, id: u32, col: u16, row: u16) {
+     let _ = write!(out, "\x1b_Ga=p,q=2,C=1,z=-1,i={id},p={PLACEMENT_ID}\x1b\\");
+ }
+ 
++/// Place a finished upload, allowing its top edge to land between cell rows.
++pub fn present_band(out: &mut Vec<u8>, id: u32, placement: u32, at: At) {
++    let _ = write!(
++        out,
++        "\x1b[{};{}H",
++        u32::from(at.row) + 1,
++        u32::from(at.col) + 1
++    );
++    let _ = write!(
++        out,
++        "\x1b_Ga=p,q=2,C=1,z=-2,i={id},p={placement},X={},Y={}\x1b\\",
++        at.x, at.y
++    );
++}
++
++pub fn remove_band(out: &mut Vec<u8>, id: u32, placement: u32) {
++    let _ = write!(out, "\x1b_Ga=d,d=i,i={id},p={placement},q=2\x1b\\");
++}
++
+ /// Fill a block of cells with one colour, as an image at the tiles' own z-index.
+ ///
+ /// An overlay cannot be given a background with SGR: the remote screen is

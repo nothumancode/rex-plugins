@@ -1,0 +1,186 @@
+diff --git a/src/cli.rs b/src/cli.rs
+index 5eb686c..0ba5bcf 100644
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -197,6 +197,9 @@ impl Args {
+             .server
+             .as_deref()
+             .ok_or_else(|| anyhow::anyhow!("no server given"))?;
++        if spec.starts_with("unix:/") {
++            return Ok(spec.into());
++        }
+         parse_server(spec)
+     }
+ 
+diff --git a/src/remote/vnc.rs b/src/remote/vnc.rs
+index 3548e96..5394e48 100644
+--- a/src/remote/vnc.rs
++++ b/src/remote/vnc.rs
+@@ -11,7 +11,8 @@ use std::sync::Mutex;
+ use std::time::Duration;
+ 
+ use anyhow::{Context, Result};
+-use tokio::net::TcpStream;
++use tokio::io::{AsyncRead, AsyncWrite};
++use tokio::net::{TcpStream, UnixStream};
+ 
+ use super::{Connect, ConnectError, Input, Rect, ResizeStatus, Update};
+ use crate::rfb::{
+@@ -90,6 +91,10 @@ impl Connect for Vnc {
+ 
+ impl Vnc {
+     async fn try_connect(&self) -> Result<VncClient, VncError> {
++        if let Some(path) = self.addr.strip_prefix("unix:") {
++            let stream = UnixStream::connect(path).await.map_err(VncError::IoError)?;
++            return self.start_stream(stream).await;
++        }
+         let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&self.addr))
+             .await
+             .map_err(|_| VncError::General(format!("timed out connecting to {}", self.addr)))?
+@@ -97,6 +102,13 @@ impl Vnc {
+         // Input latency is the whole point; do not let Nagle sit on a click.
+         stream.set_nodelay(true).map_err(VncError::IoError)?;
+ 
++        self.start_stream(stream).await
++    }
++
++    async fn start_stream<S>(&self, stream: S) -> Result<VncClient, VncError>
++    where
++        S: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static,
++    {
+         let password = self.password.clone();
+         VncConnector::new(stream)
+             .set_auth_method(async move { password.ok_or(VncError::NoPassword) })
+diff --git a/src/session.rs b/src/session.rs
+index ac4b407..5159128 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -319,7 +319,7 @@ struct Session<B: Backend> {
+     last_update_pixels: u64,
+     last_stats: FrameStats,
+     dropped: u64,
+-    pending_metrics: Option<Instant>,
++    pending_metrics: Option<(Instant, Metrics)>,
+     /// When a resize was last acted on, which is what [`RESIZE_INTERVAL`] is measured
+     /// from: the first after a lull goes through at once, and a stream is thinned.
+     metrics_applied_at: Option<Instant>,
+@@ -395,6 +395,8 @@ impl<B: Backend> Session<B> {
+ 
+     async fn run(&mut self) -> Result<()> {
+         let mut terminal = EventStream::new();
++        self.writer.submit_blocking(b"\x1b[?2048h".to_vec())
++            .map_err(|_| anyhow::anyhow!("terminal output closed"))?;
+         let mut ticker = interval(self.frame_time);
+         // Falling behind should drop frames, not queue them up to be raced
+         // through later.
+@@ -870,7 +872,14 @@ impl<B: Backend> Session<B> {
+             Event::Resize(cols, rows) => {
+                 // Coalesce: a window drag produces a stream of these.
+                 tracing::debug!("resize event: {cols}x{rows} cells");
+-                self.pending_metrics = Some(Instant::now());
++                if let Ok(ws) = crossterm::terminal::window_size() {
++                    // WSL sends a SIGWINCH with zero pixel dimensions. The
++                    // in-band report contains the complete Rex geometry.
++                    self.queue_metrics(cols, rows, ws.width.into(), ws.height.into());
++                }
++            }
++            Event::ResizePixels(cols, rows, width, height) => {
++                self.queue_metrics(cols, rows, width, height);
+             }
+             Event::FocusLost => {
+                 // Whatever is held here is not held there.
+@@ -1023,6 +1032,15 @@ impl<B: Backend> Session<B> {
+         self.menu.clear_hover();
+     }
+ 
++    fn queue_metrics(&mut self, cols: u16, rows: u16, width: u32, height: u32) {
++        if cols == 0 || rows == 0 || width < u32::from(cols) || height < u32::from(rows) {
++            return;
++        }
++        let metrics = Metrics { cols, rows, px_w: width, px_h: height,
++            cell_w: width / u32::from(cols), cell_h: height / u32::from(rows) };
++        self.pending_metrics = (metrics != self.metrics).then(|| (Instant::now(), metrics));
++    }
++
+     async fn on_tick(&mut self) -> Result<()> {
+         // A resize is waiting: adopt the new geometry, and ask the server to match it if
+         // it is willing to.
+@@ -1034,12 +1052,12 @@ impl<B: Backend> Session<B> {
+         let due = self
+             .metrics_applied_at
+             .is_none_or(|last| last.elapsed() >= RESIZE_INTERVAL);
+-        if let Some(at) = self.pending_metrics
++        if let Some((at, metrics)) = self.pending_metrics
+             && (due || at.elapsed() >= RESIZE_INTERVAL)
+         {
+             self.pending_metrics = None;
+             self.metrics_applied_at = Some(Instant::now());
+-            self.metrics = Metrics::query()?;
++            self.metrics = metrics;
+             tracing::debug!(
+                 "applying resize after {:?}: {}x{} cells, {}x{} px",
+                 at.elapsed(),
+@@ -1398,6 +1416,12 @@ impl<B: Backend> Session<B> {
+             0
+         };
+         self.send(Input::Clipboard(text)).await?;
++        // A bracketed terminal paste inserts at the current caret in Zed.
++        let shift = crate::term::keysym::bitmask::SHIFT;
++        let insert = crate::term::keysym::keysym(KeyCode::Insert).unwrap();
++        for (keysym, down) in [(shift, true), (insert, true), (insert, false), (shift, false)] {
++            self.send(Input::Key(Key { keysym, down })).await?;
++        }
+         self.set_note(if dropped > 0 {
+             format!("pasted; {dropped} character(s) are not Latin-1 and became '?'")
+         } else {
+diff --git a/src/term/input.rs b/src/term/input.rs
+index 29858c4..7cf25d4 100644
+--- a/src/term/input.rs
++++ b/src/term/input.rs
+@@ -251,6 +251,24 @@ impl InputMapper {
+             self.sync_modifiers(&mut out, ev.modifiers);
+         }
+ 
++        // Rex (including send-key and software keyboards) can report a chord
++        // with event types but without separate physical modifier presses.
++        let mut temporary = Vec::new();
++        if self.expect_releases && ev.kind != KeyEventKind::Release
++            && !matches!(ev.code, KeyCode::Modifier(_))
++        {
++            for (flag, left) in [
++                (KeyModifiers::SHIFT, bitmask::SHIFT), (KeyModifiers::CONTROL, bitmask::CONTROL),
++                (KeyModifiers::ALT, bitmask::ALT), (KeyModifiers::SUPER, bitmask::SUPER),
++                (KeyModifiers::HYPER, bitmask::HYPER), (KeyModifiers::META, bitmask::META),
++            ] {
++                // These X11 modifier keysyms are consecutive left/right pairs.
++                if ev.modifiers.contains(flag) && !self.held.contains(&left) && !self.held.contains(&(left + 1)) {
++                    self.press(&mut out, left);
++                    temporary.push(left);
++                }
++            }
++        }
+         match ev.kind {
+             KeyEventKind::Press | KeyEventKind::Repeat => {
+                 self.press(&mut out, sym);
+@@ -261,6 +279,9 @@ impl InputMapper {
+             }
+             KeyEventKind::Release => self.release(&mut out, sym),
+         }
++        for modifier in temporary.into_iter().rev() {
++            self.release(&mut out, modifier);
++        }
+ 
+         if out.is_empty() {
+             KeyOutcome::Ignored
+diff --git a/src/term/mod.rs b/src/term/mod.rs
+index 891bc70..dfa5d26 100644
+--- a/src/term/mod.rs
++++ b/src/term/mod.rs
+@@ -45,6 +45,7 @@ const SETUP: &str = concat!(
+ /// The inverse of [`SETUP`], plus a delete-all-images so no placements are left
+ /// in the terminal's image store.
+ const TEARDOWN: &str = concat!(
++    "\x1b[?2048l",
+     "\x1b_Ga=d,d=A,q=2\x1b\\",
+     "\x1b[<u",
+     "\x1b[?1004l",
