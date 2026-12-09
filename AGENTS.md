@@ -23,8 +23,3 @@ A monorepo: each plugin is a folder in `plugins/` with its own `Makefile` and `R
 `install.sh` installs t-rex and rex-dictate on this machine (`install.sh t-rex` t-rex alone): piped from curl, from their GitHub release; run from a checkout (or with `--from-source`), built from it. Each program also has `install`, `setup` and `uninstall` commands, and `install HOST`/`uninstall HOST` for another Rex host. rex-web installs from its GitHub release (`rex-web install`, `rex-web install HOST`). Only rex-web's releases are marked latest: its install line downloads `releases/latest`, so t-rex and rex-dictate releases use `--latest=false`.
 
 Tests of `install HOST` use a fake rex whose host is this machine (`plugins/*/testdata/fake-rex`): it must keep the host's PATH to system folders, and the tests must set HOME, or they reach the real `~/.local/bin`.
-
-<!-- entire-agent:begin -->
-Read .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.
-@.entire/agent-guide.md
-<!-- entire-agent:end -->

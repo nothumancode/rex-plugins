@@ -1,13 +1,5 @@
 {
   "mcpServers": {
-    "entire": {
-      "type": "stdio",
-      "command": "entire",
-      "args": [
-        "mcp"
-      ],
-      "env": {}
-    },
     "fnox": {
       "type": "stdio",
       "command": "fnox",
