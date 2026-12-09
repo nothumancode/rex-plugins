@@ -1,0 +1,27 @@
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -50,6 +50,10 @@
+     /// Keep the terminal client’s native pointer instead of drawing an RFB cursor.
+     #[arg(long)]
+     pub client_cursor: bool,
++
++    /// Write the measured terminal cell width and height, in pixels, at startup.
++    #[arg(long, value_name = "PATH")]
++    pub report_cell_size: Option<PathBuf>,
+ 
+     /// Never send input to the server.
+     #[arg(long)]
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -40,6 +40,11 @@
+     let caps = caps::probe().context("failed to probe the terminal")?;
+     let metrics = Metrics::query()?;
+ 
++    if let Some(path) = &args.report_cell_size {
++        let (w, h) = caps.cell_px.unwrap_or((metrics.cell_w, metrics.cell_h));
++        std::fs::write(path, format!("{w} {h}\n")).context("failed to report the terminal cell size")?;
++    }
++
+     if args.print_caps {
+         drop(guard);
+         print_caps(&caps, &metrics);

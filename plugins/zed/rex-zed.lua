@@ -5,7 +5,10 @@ case "$1" in
   [a-zA-Z]:[\\/]*|\\\\*) target=$(/bin/wslpath -u "$1") || exit 1 ;;
   *) target=$1 ;;
 esac
-exec rex-zed -- "$target"
+if [ -n "$2" ] && [ -n "$3" ]; then
+  exec rex-zed --client-cell "$2" "$3" -- "$target"
+fi
+exec rex-zed --cell-mouse -- "$target"
 ]=]
 local function reported_path(anchor)
   local info = rex.block.call("com.superlogical.terminal", "pwd", { block_id = anchor })
@@ -53,6 +56,13 @@ rex.action{
       -- --cd lets WSL translate a native Windows directory to its Linux mount.
       command = { "wsl.exe", "--distribution", distro, "--cd", cd or "~",
         "--exec", "/bin/sh", "-lc", wsl_launch, "rex-zed", args.path or "." }
+      -- A new tab can still have Rex's detached 8x16 geometry at process
+      -- startup. The visible source pane already has the client's font metrics.
+      local size = rex.block.call("com.superlogical.terminal", "size", { block_id = anchor })
+      if size and size.owner and (size.cell_width_px or 0) > 0 and (size.cell_height_px or 0) > 0 then
+        table.insert(command, tostring(size.cell_width_px))
+        table.insert(command, tostring(size.cell_height_px))
+      end
     end
     local result, err = rex.session.new_window{
       window_label = "Zed",

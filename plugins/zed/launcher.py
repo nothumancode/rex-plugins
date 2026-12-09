@@ -55,7 +55,7 @@ def stop(process):
             process.wait()
 
 
-def run(paths):
+def run(paths, cell_mouse, client_cell):
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise RuntimeError("open rex-zed in a Rex terminal pane")
     with ExitStack() as stack:
@@ -135,10 +135,34 @@ def run(paths):
                 "objpath:/org/freedesktop/secrets/collection/session",
             ], env=env, stdout=log, stderr=log, check=True)
 
-        editor = start([env["REX_ZED_EDITOR"], "--user-data-dir", str(profile), "--", *paths])
         saved_tty = termios.tcgetattr(0)
-        viewer = start(["desktui", "--transfer", "staged", "--client-cursor", "--prefix", "g",
-                        "unix:" + str(runtime / "rfb")], interactive=True)
+
+        def restore_tty():
+            with suppress(termios.error):
+                termios.tcsetattr(0, termios.TCSANOW, saved_tty)
+
+        stack.callback(restore_tty)
+        viewer_args = ["desktui", "--transfer", "staged", "--client-cursor", "--prefix", "g",
+                       "unix:" + str(runtime / "rfb")]
+        if cell_mouse and not client_cell and not env.get("GPUI_X11_SCALE_FACTOR"):
+            # Use the renderer's actual terminal probe. WSL's winsize ioctl can
+            # report zero pixels even when Rex is displaying a high-DPI pane.
+            read_fd, write_fd = os.pipe()
+            with os.fdopen(read_fd, "rb") as measured, os.fdopen(write_fd, "wb") as report:
+                viewer = start([*viewer_args, "--report-cell-size", f"/dev/fd/{write_fd}"],
+                               interactive=True, pass_fds=(write_fd,))
+                report.close()
+                if not select.select([measured], [], [], 10)[0] or not (size := measured.readline()):
+                    raise RuntimeError(f"the renderer did not report its cell size. See {log_path}")
+            client_cell = tuple(map(int, size.split()))
+        else:
+            viewer = start(viewer_args, interactive=True)
+        if client_cell and not env.get("GPUI_X11_SCALE_FACTOR"):
+            # Zed's compact buttons are about 16 logical pixels across. Give
+            # even these targets a reachable cell center in both dimensions.
+            cell_w, cell_h = client_cell
+            env["GPUI_X11_SCALE_FACTOR"] = str(max(1, cell_w / 16, cell_h / 16))
+        editor = start([env["REX_ZED_EDITOR"], "--user-data-dir", str(profile), "--", *paths])
         try:
             while editor.poll() is None and viewer.poll() is None:
                 if server.poll() is not None or wm.poll() is not None:
@@ -156,8 +180,6 @@ def run(paths):
             with suppress(subprocess.TimeoutExpired):
                 viewer.wait(timeout=2)
             stop(viewer)
-            with suppress(termios.error):
-                termios.tcsetattr(0, termios.TCSANOW, saved_tty)
 
 
 def install_action(config_dir):
@@ -184,11 +206,18 @@ def install_action(config_dir):
 
 def main():
     parser = argparse.ArgumentParser(prog="rex-zed", description=__doc__)
+    parser.add_argument("--version", action="version", version="%(prog)s " + os.environ.get("REX_ZED_VERSION", "development"))
     parser.add_argument("paths", nargs="*", help="file, directory or file:line:column")
+    parser.add_argument("--cell-mouse", action="store_true",
+                        help="size Zed controls for a client that reports cell-centered clicks")
+    parser.add_argument("--client-cell", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"),
+                        help="size controls using the launching pane's cell dimensions in pixels")
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "rex"
     parser.add_argument("--install-action", nargs="?", type=Path, const=config, metavar="REX_CONFIG_DIR",
                         help="install the Rex palette action in this configuration directory")
     args = parser.parse_args()
+    if args.client_cell and min(args.client_cell) <= 0:
+        parser.error("--client-cell requires positive pixel dimensions")
     if args.install_action:
         install_action(args.install_action)
         return
@@ -199,7 +228,8 @@ def main():
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, interrupted)
     try:
-        run(args.paths or ["."])
+        wsl_rex = os.environ.get("WSL_DISTRO_NAME") and os.environ.get("TERM_PROGRAM", "").lower() == "rex"
+        run(args.paths or ["."], args.cell_mouse or wsl_rex, args.client_cell)
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         sys.exit(f"rex-zed: {exc}")
 

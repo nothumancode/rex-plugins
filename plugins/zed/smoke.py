@@ -40,7 +40,9 @@ def main():
         session = json.loads(rex("new", "rex-zed-test", "--json", "--cwd", str(project),
                                  "--env", f"XDG_CONFIG_HOME={root / 'config'}",
                                  "--env", f"XDG_DATA_HOME={root / 'data'}",
-                                 "--shell=none", "--", program, "--", file.name))
+                                 "--env", "GPUI_X11_SCALE_FACTOR=",
+                                 "--shell=none", "--", "sh", "-c", 'read -r ready && exec "$@"',
+                                 "sh", program, "--cell-mouse", "--", file.name))
         sid = session["session_id"]
         target = ["-s", sid, "-b", session["initial_windows"][0]["block_ids"][0]]
 
@@ -49,8 +51,13 @@ def main():
 
         try:
             log = root / "data/rex-zed/1/logs/Zed.log"
+            # Start with the geometry of the Windows Rex pane that put whole
+            # rows of controls between reachable click positions.
+            call("resize", columns=110, rows=36, cell_width_px=13, cell_height_px=26)
+            call("write", data="\n")
             wait_for(lambda: log.exists() and "Rendered first frame" in log.read_text(),
                      "Zed did not draw the editor")
+            assert "GPUI_X11_SCALE_FACTOR: 1.625" in log.read_text(), "cell-sized controls were not applied"
             call("resize", columns=110, rows=36, cell_width_px=10, cell_height_px=20)
             wait_for(lambda: "1100x700" in rex("capture", *target), "resize did not reach the desktop")
             rex("send-key", *target, "escape", "ctrl+end")

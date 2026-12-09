@@ -18,7 +18,7 @@
             version = "0.4.0";
             src = desktui;
             cargoLock.lockFile = "${desktui}/Cargo.lock";
-            patches = [ ./desktui.patch ./rendering.patch ];
+            patches = [ ./desktui.patch ./rendering.patch ./cell-size.patch ];
             postPatch = ''
               cp ${./scroll_plane.rs} src/render/scroll_plane.rs
               cd "$cargoDepsCopy/crossterm-0.29.0"
@@ -46,7 +46,7 @@
           '';
           rex-zed = pkgs.stdenvNoCC.mkDerivation {
             pname = "rex-zed";
-            version = "0.2.0";
+            version = "0.2.1";
             src = pkgs.lib.fileset.toSource {
               root = ./.;
               fileset = pkgs.lib.fileset.unions [ ./launcher.py ./openbox.xml ./rex-zed.lua ];
@@ -59,6 +59,7 @@
               install -Dm644 rex-zed.lua "$out/share/rex/rex-zed.lua"
               makeWrapper ${pkgs.python3}/bin/python "$out/bin/rex-zed" \
                 --add-flags "$out/libexec/rex-zed/launcher.py" \
+                --set REX_ZED_VERSION "$version" \
                 --set REX_ZED_EDITOR ${pkgs.zed-editor}/libexec/zed-editor \
                 --set REX_ZED_LAVAPIPE ${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json \
                 --set REX_ZED_DATA_DIRS ${plugins}/share:${pkgs.xdg-desktop-portal-gtk}/share:${pkgs.xdg-desktop-portal}/share:${pkgs.dconf}/share:${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name} \

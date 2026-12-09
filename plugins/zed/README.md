@@ -10,7 +10,9 @@ rex do zed_open 'path=src/main.rs:42'
 
 To use the current pane instead, run `rex-zed .` or `rex-zed -- FILE...`. Use Zed’s Linux key bindings, including **Ctrl+S** to save, **Ctrl+O** for the file picker, **Ctrl+Shift+P** for Zed’s command palette and **Ctrl+Q** to quit. Click, drag, scroll and paste from Rex as usual. **Alt+Tab** switches between windows on Zed’s private display when the client forwards that combination. The renderer uses **Ctrl+G** followed by **P** for its controls. Press **Ctrl+G** twice to send that shortcut to Zed.
 
-Rex displays its native mouse pointer. Mouse input uses the precision the client sends. Windows Rex snapshot 700 reports the center of the terminal cell under the pointer, so a click can land up to half a cell from its visible position.
+Rex displays its native mouse pointer. Windows Rex snapshots 700 and 710 report the center of the terminal cell under the pointer. On Windows/WSL the plugin measures the cell at startup and scales Zed’s interface so small controls, including the Extensions filters and tab close buttons, are reachable. A 13×26-pixel cell gives a 1.625× interface scale. Zed draws directly at that resolution. Click coordinates can still differ from the pointer by up to half a cell.
+
+Open a fresh Zed pane after updating the plugin or changing the terminal font size. Use `rex-zed --version` to check which build a shell will launch. For a Windows client attached to a remote Linux shell, use `rex-zed --cell-mouse .` to enable the same sizing. An explicit `GPUI_X11_SCALE_FACTOR` takes precedence.
 
 During a vertical scroll the renderer looks for bands of pixels that moved. It compares their RGB bytes exactly, moves matching Kitty images, and uploads the newly exposed or edited areas. It keeps the previous placements visible until all replacement uploads are ready. Changing pane size triggers a fresh layout.
 
